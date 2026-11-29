@@ -1,12 +1,14 @@
 const { MessageFlags, REST } = require("discord.js");
 const discordEpoch = 1_420_070_400_000;
+const acknowledgementWindow = 3_000;
+const musicFallbackDelay = 1_800;
 
 function limitInteractionCallbacks(rest, callbacks = new REST({ ...rest.options, retries: 0, rejectOnRateLimit: ["/interactions"] })) {
     const post = rest.post.bind(rest);
     rest.post = (route, options) => {
         const match = /^\/interactions\/(\d+)\/[^/]+\/callback$/.exec(route);
         if (!match) return post(route, options);
-        const remaining = Number(BigInt(match[1]) >> 22n) + discordEpoch + 3_000 - Date.now();
+        const remaining = Number(BigInt(match[1]) >> 22n) + discordEpoch + acknowledgementWindow - Date.now();
         if (remaining <= 0) return Promise.reject(Object.assign(new Error("Expired interaction"), { code: 10062 }));
         return callbacks.post(route, { ...options, signal: AbortSignal.timeout(remaining) });
     };
@@ -14,6 +16,19 @@ function limitInteractionCallbacks(rest, callbacks = new REST({ ...rest.options,
 
 function endedInteraction(error) {
     return [10062, 40060, "InteractionAlreadyReplied"].includes(error?.code);
+}
+
+async function replyIfMusicUnavailable(interaction, isDraining) {
+    const elapsed = () => Date.now() - interaction.createdTimestamp;
+    const wait = musicFallbackDelay - elapsed();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    if (isDraining() || elapsed() >= acknowledgementWindow) return;
+    // The local instance acknowledges music interactions immediately. Discord
+    // rejects this fallback if that instance already claimed the interaction.
+    await interaction.reply({
+        content: "**Music is temporarily unavailable.** Please try again once the music player is back online.",
+        flags: MessageFlags.Ephemeral,
+    });
 }
 
 // Reserve locally before the first await. Discord's callback is the arbiter if
@@ -24,7 +39,7 @@ function interactionDispatcher({ onError, onAcknowledge }) {
         if (seen.has(interaction.id)) return;
         seen.add(interaction.id);
         setTimeout(() => seen.delete(interaction.id), 60_000).unref();
-        if (Date.now() - interaction.createdTimestamp >= 3_000) {
+        if (Date.now() - interaction.createdTimestamp >= acknowledgementWindow) {
             onError("Interaction arrived after its acknowledgement deadline", undefined, interaction);
             return;
         }
@@ -66,7 +81,9 @@ function interactionDispatcher({ onError, onAcknowledge }) {
             try {
                 if (interaction.deferred && interaction.isChatInputCommand()) await interaction.editReply({ content });
                 else if (interaction.deferred || interaction.replied) await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
-                else if (!attempted && Date.now() - interaction.createdTimestamp < 3_000) await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+                else if (!attempted && Date.now() - interaction.createdTimestamp < acknowledgementWindow) {
+                    await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+                }
             } catch (replyError) {
                 if (!endedInteraction(replyError)) onError("Error response failed", replyError, interaction);
             }
@@ -74,4 +91,4 @@ function interactionDispatcher({ onError, onAcknowledge }) {
     };
 }
 
-module.exports = { interactionDispatcher, limitInteractionCallbacks };
+module.exports = { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailable };

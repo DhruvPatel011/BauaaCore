@@ -5,7 +5,7 @@ const http = require("http");
 const { terminal, usesRenderLogs } = require("./utils/terminal");
 const { bridgeConsole, log, safeText } = require("./utils/runtimeLog");
 const { getInstanceRole, handlesCommand } = require("./utils/instanceRole");
-const { interactionDispatcher, limitInteractionCallbacks } = require("./utils/interactions");
+const { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailable } = require("./utils/interactions");
 
 const {
     Client,
@@ -430,20 +430,24 @@ const dispatch = interactionDispatcher({
     },
 });
 
+function dispatchMusic(interaction, execute) {
+    void dispatch(interaction, handlesMusic ? execute : input => replyIfMusicUnavailable(input, () => isShuttingDown));
+}
+
 client.on("interactionCreate", interaction => {
     if (isShuttingDown) return;
     if (interaction.isChatInputCommand()) {
         const command = client.commands.get(interaction.commandName);
-        if (command && handlesCommand(instanceRole, musicCommandNames.has(interaction.commandName))) {
-            void dispatch(interaction, command.execute.bind(command));
-        }
+        if (!command) return;
+        if (musicCommandNames.has(interaction.commandName)) dispatchMusic(interaction, command.execute.bind(command));
+        else if (handlesGeneral) void dispatch(interaction, command.execute.bind(command));
         return;
     }
     if (!interaction.isButton() && !interaction.isStringSelectMenu()) return;
     if (handlesGeneral && helpCommand.matches(interaction.customId)) {
         void dispatch(interaction, helpCommand.component);
-    } else if (handlesMusic && interaction.customId?.startsWith("bauaa:music:")) {
-        void dispatch(interaction, music.component);
+    } else if (interaction.customId?.startsWith("bauaa:music:")) {
+        dispatchMusic(interaction, music.component);
     }
 });
 
