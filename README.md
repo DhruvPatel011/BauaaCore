@@ -4,7 +4,7 @@
 <p align="center">
   <img src="assets/bauaa-logo.png" height="160" alt="Bauaa Logo">
   &nbsp;&nbsp;
-  <img src="assets/BAUAACORE Minimalist Wordmark.png" height="160" alt="BauaaCore Dragon Banner">
+  <img src="assets/BauaaCore_ Minimalist Futuristic Tech Banner.png" height="160" alt="BauaaCore Dragon Banner">
 </p>
 
 <p align="center">
