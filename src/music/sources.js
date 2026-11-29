@@ -8,12 +8,14 @@ const publicSources = [
     "youtube.com", "youtu.be", "soundcloud.com", "spotify.com", "spotify.link", "spoti.fi",
     "music.apple.com", "itunes.apple.com", "deezer.com", "deezer.page.link", "tidal.com", "qobuz.com",
     "jiosaavn.com", "kuwo.cn", "bandcamp.com", "twitch.tv", "vimeo.com", "bandcampcdn.com",
-    "cdn.discordapp.com", "media.discordapp.net", "archive.org", "upload.wikimedia.org", "samplelib.com",
 ];
-const directSources = ["cdn.discordapp.com", "media.discordapp.net", "archive.org", "upload.wikimedia.org", "samplelib.com"];
-const mediaExtension = /\.(?:mp3|m4a|aac|ogg|opus|oga|flac|wav|mp4|webm|aiff|wma)$/i;
+const discordMedia = ["cdn.discordapp.com", "media.discordapp.net"];
+const directSources = [...discordMedia, "archive.org", "upload.wikimedia.org", "samplelib.com"];
+const nativeMediaExtension = /\.(?:mp3|m4a|aac|ogg|opus|oga|flac|wav|mp4|webm|aiff|wma)$/i;
+const otherMediaExtension = /\.(?:3g2|3gp|ac3|aif|amr|ape|au|avi|caf|dts|eac3|f4a|f4v|flv|gsm|m2ts|m4b|m4v|mka|mkv|mov|mp2|mpe?g|mts|mxf|ogv|ra|rm|rmvb|ts|tta|voc|w64|wmv|wv)$/i;
 const spotifyPath = /^\/(?:intl-[a-z-]+\/)?(?:embed\/)?(track|album|playlist|artist)\/([A-Za-z0-9]{22})\/?$/;
 const searchSources = ["ytsearch", "scsearch"];
+const versionTags = /\b(?:cover|remix|nightcore|slowed|sped up|mashup|karaoke|instrumental)\b/g;
 const execute = promisify(execFile);
 
 function customHosts(env = process.env) {
@@ -22,6 +24,10 @@ function customHosts(env = process.env) {
 
 function isSource(host, domains) {
     return domains.some(domain => host === domain || host.endsWith(`.${domain}`));
+}
+
+function isDirectMediaUrl(url, trusted = []) {
+    return isSource(url.hostname, directSources) || trusted.includes(url.hostname);
 }
 
 function checkedQuery(input, trusted = []) {
@@ -34,16 +40,19 @@ function checkedQuery(input, trusted = []) {
     if (!/^[a-z][a-z\d+.-]*:\/\/|^www\.|^\/\//i.test(query)) return query;
     let url;
     try {
-        url = new URL(query.startsWith("www.") ? `https://${query}` : query);
+        const address = /^www\./i.test(query) ? `https://${query}` : query.startsWith("//") ? `https:${query}` : query;
+        url = new URL(address);
     } catch {
         throw new MusicError("Enter a valid HTTP or HTTPS music link.");
     }
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port ||
         isIP(url.hostname.replace(/^\[|\]$/g, "")) || !url.hostname.includes(".") ||
-        (!isSource(url.hostname, publicSources) && !trusted.includes(url.hostname))) {
-        throw new MusicError("Use a supported streaming link or upload the audio with `/playfile`. An operator can enable more media hosts.");
+        (!isSource(url.hostname, publicSources) && !isDirectMediaUrl(url, trusted))) {
+        throw new MusicError("Use a supported streaming link or upload a media file with `/playfile`. An operator can enable more media hosts.");
     }
-    if ((directSources.includes(url.hostname) || trusted.includes(url.hostname)) && !mediaExtension.test(url.pathname)) {
+    const attachment = discordMedia.includes(url.hostname) && /^\/(?:ephemeral-)?attachments\//.test(url.pathname);
+    if (isDirectMediaUrl(url, trusted) && !attachment && !trusted.includes(url.hostname) &&
+        !nativeMediaExtension.test(url.pathname) && !otherMediaExtension.test(url.pathname)) {
         throw new MusicError("Use a direct media file link or upload the file with `/playfile`.");
     }
     return url;
@@ -99,6 +108,28 @@ async function spotifyEmbed(item, signal) {
 
 function normalized(value) {
     return String(value || "").normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function matchesSongQuery(info, query) {
+    const title = normalized(info.title);
+    const requested = normalized(query);
+    const words = requested.split(" ").filter(Boolean);
+    const titleWords = new Set(title.split(" "));
+    const credits = new Set(normalized(`${info.title} ${info.author || ""}`).split(" "));
+    return words.length > 0 && !info.isStream && words.every(word => credits.has(word)) &&
+        words.some(word => titleWords.has(word)) &&
+        (title.match(versionTags) || []).every(version => requested.includes(version));
+}
+
+function extractedCandidate(entry) {
+    const uri = entry.webpage_url || entry.url;
+    const sourceName = streamProvider(uri);
+    if (!entry.title || !sourceName) return null;
+    return { info: {
+        uri, sourceName, title: entry.title, author: entry.artists?.join?.(" & ") || entry.uploader || entry.channel || "Unknown artist",
+        duration: Number(entry.duration) * 1_000 || 0, isStream: entry.live_status === "is_live",
+        soundCloudId: sourceName === "soundcloud" ? entry.id : undefined,
+    } };
 }
 
 function similarTrack(track, reference) {
@@ -234,7 +265,8 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     const useKnownInfo = provider === "youtube" && knownInfo?.sourceName === "youtube" && knownInfo.uri === input && !knownInfo.isStream;
     if ((!preferDirect || cacheOnly) && useKnownInfo && fallback) {
         // The download can reuse the search result's metadata and avoid a second yt-dlp invocation.
-        const hosted = await audioStage(signal, 11_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
+        const download = audioStage(signal, preferDirect ? 18_000 : 11_000, child => fallback(node, input, requester, binary, child));
+        const hosted = cacheOnly ? await download : await download.catch(() => null);
         signal?.throwIfAborted();
         const ready = resolvedProviderTrack(hosted, input, provider, knownInfo);
         if (ready || cacheOnly) return ready;
@@ -247,7 +279,7 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     // URL to yt-dlp so it can skip resolving the permalink again.
     const source = provider === "soundcloud" && /^\d{1,20}$/.test(knownInfo?.soundCloudId ?? "")
         ? `https://api.soundcloud.com/tracks/${knownInfo.soundCloudId}` : input;
-    const { stdout } = await audioStage(signal, provider === "soundcloud" ? 11_000 : 8_000, child => exec(binary, [...ytDlpOptions, "-q", "-f", format, "--output-na-placeholder", "null", "--print",
+    const { stdout } = await audioStage(signal, preferDirect ? 12_000 : provider === "soundcloud" ? 11_000 : 8_000, child => exec(binary, [...ytDlpOptions, "-q", "-f", format, "--output-na-placeholder", "null", "--print",
         '{"url":%(url)j,"title":%(title)j,"id":%(id)j,"duration":%(duration)j,"author":%(uploader)j,"artwork":%(thumbnail)j,"protocol":%(protocol)j}',
         "--", source], { maxBuffer: 65536, windowsHide: true, signal: child }));
     signal?.throwIfAborted();
@@ -265,7 +297,7 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     }
     // A separate Lavalink host may be unable to open a YouTube URL bound to the bot's IP.
     const loadCached = () => !fallback || signal?.aborted ? null :
-        audioStage(signal, 10_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
+        audioStage(signal, preferDirect ? 18_000 : 10_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
     let track = provider === "youtube" && !preferDirect && !useKnownInfo && !knownInfo?.isStream ? await loadCached() : null;
     let usedDirect = false;
     if (!track) {
@@ -279,12 +311,13 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
 }
 
 function storeTrack(track) {
-    if (track.userData?.musicReference) return track.userData.musicReference;
+    const reference = track.userData?.musicReference;
     const { title, author, uri, duration, sourceName } = track.info;
-    if (sourceName === "http" && uri) {
-        const parsed = new URL(uri);
-        if (["cdn.discordapp.com", "media.discordapp.net"].includes(parsed.hostname) && parsed.searchParams.has("ex")) return null;
+    if ((reference?.source || sourceName) === "http" && (reference?.url || uri)) {
+        const parsed = new URL(reference?.url || uri);
+        if (discordMedia.includes(parsed.hostname) && parsed.searchParams.has("ex")) return null;
     }
+    if (reference) return reference;
     if (!uri || sourceName === "flowery-tts") return null;
     return { kind: "link", title, author, url: uri, duration, source: sourceName };
 }
@@ -347,5 +380,5 @@ async function searchTracks(node, input, requester, options = {}) {
     return { tracks: (result.tracks || []).slice(0, TRACK_LIMIT), name: result.playlist?.title, playlist: result.loadType === "playlist" };
 }
 
-module.exports = { checkedQuery, customHosts, parseSpotifyEmbed, spotifyItem, matchTrack, matchSoundCloudTrack,
-    storeTrack, searchTracks, streamProvider, directProviderTrack, extractSearch };
+module.exports = { checkedQuery, customHosts, isDirectMediaUrl, nativeMediaExtension, parseSpotifyEmbed, spotifyItem, matchTrack, matchSoundCloudTrack,
+    storeTrack, searchTracks, streamProvider, directProviderTrack, extractSearch, extractedCandidate, matchesSongQuery };

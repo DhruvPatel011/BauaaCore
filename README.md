@@ -235,7 +235,7 @@ Join a voice channel and run `/play query:<song name or URL>`. Once BauaaCore is
 
 | Commands | What they do |
 |---|---|
-| `/play`, `/search`, `/playfile` | Queue a supported song or playlist, pick a search result, or play an uploaded file |
+| `/play`, `/search`, `/playfile` | Queue a song, playlist, or direct media link, pick a search result, or play audio from a file upload |
 | `/nowplaying`, `/connect`, `/disconnect` | Find the controller or manage the voice connection |
 | `/pause`, `/resume`, `/skip`, `/previous`, `/replay`, `/stop` | Control playback. `/stop` clears the queue. |
 | `/seek`, `/volume`, `/loop`, `/autoplay` | Set the playback position, volume, repeat mode, or recommendations |
@@ -250,6 +250,8 @@ Join a voice channel and run `/play query:<song name or URL>`. Once BauaaCore is
 | `/music help` | Browse the interactive music command guide |
 
 `/play` accepts YouTube videos and playlists, public Spotify links, and sources available on your Lavalink node. Public Spotify links use visible tracks from Spotify’s embed and match them to audio from another source. Private playlists, generated mixes, and tracks beyond the embed’s list may be unavailable. Playback depends on source availability and the audio node’s configuration.
+
+Use `/playfile` for a Discord attachment or `/play` for a direct media URL. BauaaCore plays the first audio stream from the file. Supported formats include MP3, WAV, FLAC, AAC, M4A, Ogg, Opus, AIFF, WMA, MP4, MOV, MKV, WebM, AVI, WMV, FLV and MPEG transport streams. File conversion accepts up to 64 MiB of input and requires a self-contained file with a decodable audio stream. Add a custom direct-file hostname to `MUSIC_MEDIA_HOSTS` to play files from that host, including direct download URLs with no file extension.
 
 ### Command Interface
 
@@ -335,7 +337,7 @@ npm start
 
 ### Run the music server
 
-On Windows, run `npm.cmd start` from the repository root. With a loopback `LAVALINK_URL` and `LAVALINK_PASSWORD` configured, BauaaCore uses a running Lavalink process with that password or starts `music-node/Lavalink.jar` with Java 17 or newer. The launcher waits for Lavalink before connecting to Discord and uses the bot role configured in `.env`.
+On Windows, run `npm.cmd start` in the VS Code terminal. Set `BAUAA_INSTANCE_ROLE=music` in the PC's `.env`. With a loopback `LAVALINK_URL` and `LAVALINK_PASSWORD` configured, the launcher uses a running Lavalink process with that password or starts `music-node/Lavalink.jar` with Java 17 or newer.
 
 The VS Code terminal shows startup progress across the local Lavalink check, HTTP server, MongoDB, Discord gateway, and audio session. The completion dashboard shows the elapsed time for each started service, bot identity, process uptime, guild count, loaded commands, HTTP port, and audio status. If the audio session takes more than eight seconds, the dashboard shows it as still connecting and the bot continues retrying in the background. Press **Ctrl+C** to close the services.
 
@@ -348,6 +350,7 @@ Set any of these options in `.env` to customize the console.
 | `BAUAA_ASCII=1` | Use ASCII characters for the spinner, status indicators, and borders. |
 | `BAUAA_PLAIN=1` | Disable colors, animations, and the dashboard layout. Redirected output automatically uses plain text. |
 | `BAUAA_VERBOSE=1` | Show debug messages and captured Lavalink output in the terminal. |
+| `BAUAA_RENDER_COLOR=1` | Add ANSI colors to severity labels in Render logs. The default layout uses colored status emoji and fixed-width columns. |
 | `BAUAA_LOG_DIR` | Store diagnostic files in this directory. Defaults to `music-node/logs`. |
 
 The local console displays connection failures and errors as they occur. Routine application diagnostics go to `application.ndjson`, and output from a locally launched Lavalink process goes to `lavalink.ndjson`. Each file rotates at 2 MiB and retains one previous file.
@@ -360,14 +363,14 @@ Configure these settings in `.env` to enable music.
 |---|---|
 | `LAVALINK_URL` | Origin of the audio node. Defaults to `http://127.0.0.1:2333`. |
 | `LAVALINK_PASSWORD` | A long random password shared by BauaaCore and Lavalink. |
-| `MUSIC_YTDLP_PATH` | Path to the optional `yt-dlp` executable on the bot host. Use `yt-dlp` if it is on `PATH`. |
-| `MUSIC_MEDIA_BASE_URL` | Optional bot HTTP origin reachable from Lavalink for audio fallback. Use `http://127.0.0.1:10000` for a native local node or `http://host.docker.internal:10000` for Docker Desktop with `PORT=10000`. |
-| `MUSIC_MEDIA_HOSTS` | Optional comma-separated hostnames for trusted public audio file URLs. |
+| `MUSIC_YTDLP_PATH` | Path to the optional `yt-dlp` executable. The Windows launcher detects `music-node/yt-dlp.exe`. If you installed it on `PATH`, set this to `yt-dlp`. |
+| `MUSIC_MEDIA_BASE_URL` | Bot HTTP origin reachable from Lavalink for file conversion and audio fallback. The Windows launcher uses local `PORT` by default. For Docker Desktop with `PORT=10000`, set `http://host.docker.internal:10000`. |
+| `MUSIC_MEDIA_HOSTS` | Optional comma-separated hostnames for trusted public audio and video file URLs. |
 | `LAVALINK_URL_BACKUP`, `LAVALINK_PASSWORD_BACKUP` | Optional second audio node for `/switchaudionode`. |
 
 For YouTube audio resolution, install [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest) and Node.js 22 or newer on the bot host. Run BauaaCore and Lavalink on the same internet connection because YouTube can bind stream URLs to the origin IP. The optional audio cache holds up to 32 MiB and accepts tracks up to 16 MiB each.
 
-SoundCloud's HLS audio fallback needs FFmpeg with the `libopus` encoder. The Windows launcher also looks for a portable copy at `.tools/ffmpeg/bin/ffmpeg.exe` when FFmpeg is unavailable on `PATH`. The combined Render image includes FFmpeg.
+Local playback uses yt-dlp for YouTube audio and reuses recently downloaded tracks. If a name search's first result fails, `/play` tries matching public results. Use `/search` to pick a specific result. File conversion and SoundCloud’s HLS audio fallback use FFmpeg with the `libopus` encoder. The Windows launcher also detects a portable copy at `.tools/ffmpeg/bin/ffmpeg.exe`.
 
 From the repository root, start the included node with Docker Compose.
 
@@ -378,7 +381,7 @@ npm start
 
 For native Windows playback, place `Lavalink.jar` from the [Lavalink 4.2.2 release](https://github.com/lavalink-devs/Lavalink/releases/tag/4.2.2) in `music-node`. Lavalink downloads any missing plugins at startup. Use `/debug` to check the audio node and `/playfile` with an MP3 to test playback. The bot needs View Channel, Connect, and Speak. Stage playback needs Stage moderator permissions. Announcements need Send Messages and Embed Links in the configured channel.
 
-For a hosted bot, set `LAVALINK_URL` to an audio node reachable via HTTP and WebSocket. The node needs access to the Discord voice gateway and outbound UDP. Both processes must stay online for `/247`.
+The audio node needs access to the Discord voice gateway and outbound UDP. Keep the local bot and Lavalink running for `/247`.
 
 YouTube sponsor skipping uses community-submitted timestamps from [SponsorBlock](https://sponsor.ajay.app/).
 
@@ -386,27 +389,13 @@ Public Spotify link playback needs no Spotify credentials. For Spotify account l
 
 ### Render and uptime monitoring
 
-#### Run BauaaCore and Lavalink in one Render web service
+#### Run general commands on Render
 
 In the existing Render web service, open **Settings → Build → Source → Edit**. Select the **Docker** runtime, use the repository root as the build context, and set the Dockerfile path to `./Dockerfile`. Keep the service's `DISCORD_TOKEN`, `MONGODB_URI`, and any optional provider credentials in its **Environment** settings. Set the health check path to `/ready`.
 
-By default the image starts BauaaCore in the `all` role on Render's `PORT` and Lavalink on `127.0.0.1:2333`. It includes the YouTube resolver. The launcher uses `LAVALINK_PASSWORD` if supplied and otherwise generates a password for the private connection on each startup.
+The Render launcher starts in the `general` role on Render's `PORT` and registers the full slash command list. Run the bot in the `music` role from VS Code with the same Discord token to handle music commands and player buttons.
 
-Keep one instance responsible for music for this bot token. Stop any local `all` or `music` instance before using the combined service. Leave `BAUAA_INSTANCE_ROLE` unset or set it to `all` for this configuration. On startup, `/ready` waits for the first authenticated Lavalink connection. `/health` reports the current connection status. Point Render's HTTP health check to the bot's `/ready` on `PORT`. The embedded Lavalink API stays on authenticated loopback port `2333`.
-
-After deployment, check for `Lavalink primary connected` and the Lavalink and YouTube plugin versions in Render's logs. Join a Discord voice channel and run `/play` with `Husn Anuv Jain`, then with `https://www.youtube.com/watch?v=gJLVTKhTnog` and `https://soundcloud.com/anuvjainjatt/husn`. Listen for audio, run `/debug` twice to check that the position advances, and look for `TrackStart` and `Playback advancing` in the logs. Queue a second song while one is playing and test `/queue`, `/pause`, `/resume`, and `/skip`.
-
-Render Free web services can sleep when idle and have limited CPU and memory. For an unexpected `SIGTERM`, check the Render Events and Metrics tabs at the same timestamp to distinguish a deploy or restart from resource pressure. Continuous voice playback and `/247` require a host that stays awake.
-
-#### Run BauaaCore with a separate audio node
-
-Set the environment variables in the Render web service settings. Use `npm ci` for the build command and `npm start` for the start command. Render provides `PORT`.
-
-To enable the YouTube audio resolver on a separate Render bot service, use `npm ci && bash scripts/install-yt-dlp.sh` as its build command. Set `MUSIC_YTDLP_PATH=./.tools/yt-dlp` and set `MUSIC_MEDIA_BASE_URL` to the bot service's public HTTPS origin. The resolver needs Node.js 22 or newer and Python 3.11 or newer for the official Unix yt-dlp executable. Lavalink can then fetch cached YouTube audio through the bot when the stream URL is bound to the bot's IP.
-
-#### Run music on your PC and general commands on Render
-
-Set `BAUAA_INSTANCE_ROLE=general` in Render's environment and `BAUAA_INSTANCE_ROLE=music` in the PC's `.env`. With this setup the Render Docker service starts the bot without Lavalink. The general instance registers the full slash command list, and the music instance handles music commands and player buttons. Music interactions require the music instance to be running. Start the PC instance with `npm.cmd start` and check for the `general` role on Render and the `music` role in the PC's startup banner.
+Render’s Logs page shows status, service and details columns for startup, runtime events and shutdown. The startup summary includes the bot identity, server and command counts, HTTP port, audio status and uptime. Set `BAUAA_VERBOSE=1` in Render’s environment to include debug output.
 
 Point your external uptime monitor at `/ready` to get a failure status when Discord is disconnected or MongoDB is unavailable. `/health` reports HTTP process liveness.
 

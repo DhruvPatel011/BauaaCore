@@ -4,14 +4,15 @@ class MusicError extends Error {}
 
 const TRACK_LIMIT = 500;
 const noMentions = { parse: [], repliedUser: false };
-const ytDlpOptions = ["--ignore-config", "--js-runtimes", "node", "--no-playlist",
+const ytDlpOptions = ["--ignore-config", "--js-runtimes", `node:${process.execPath}`, "--no-playlist",
     "--socket-timeout", "5", "--retries", "0", "--extractor-retries", "0", "--fragment-retries", "0"];
 
 function ytDlpErrorDetail(error) {
     const output = error.stderr?.toString() || "";
     const status = /\bHTTP Error (\d{3})\b/i.exec(output)?.[1];
     if (/sign in|login required/i.test(output)) return "upstream requested sign-in";
-    if (error.killed) return "audio resolution timed out";
+    if (error.killed || error.name === "TimeoutError") return "audio resolution timed out";
+    if (error.code === "ENOENT") return "yt-dlp executable was not found";
     if (status) return `upstream returned HTTP ${status}`;
     if (/requested format is not available/i.test(output)) return "no supported audio format returned";
     const lines = output.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
