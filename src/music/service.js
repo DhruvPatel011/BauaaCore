@@ -10,7 +10,7 @@ const { createMediaCache } = require("./media");
 const { probeLavalink } = require("./nodeReadiness");
 const { audioStage, lookupBudget, playbackBudget } = require("./audioDeadline");
 const { checkedQuery, customHosts, isDirectMediaUrl, nativeMediaExtension, matchTrack, matchSoundCloudTrack,
-    searchTracks, storeTrack, streamProvider, directProviderTrack, extractSearch } = require("./sources");
+    searchTracks, storeTrack, streamProvider, directProviderTrack, extractSearch, extractedCandidate, matchesSongQuery } = require("./sources");
 const { MusicError, TRACK_LIMIT, noMentions, trackTitle, ytDlpErrorDetail } = require("./shared");
 const { playerPanel, disconnectedPanel } = require("./panel");
 const filters = require("./filters");
@@ -68,6 +68,8 @@ class MusicPlayer extends Player {
 
 function createMusic(client, { env = process.env, data = library(), enabled = true, onNodeReady, extractExec } = {}) {
     const embedded = env.BAUAA_EMBEDDED_LAVALINK === "1";
+    const local = env.BAUAA_LOCAL_LAVALINK === "1";
+    const startBudget = local ? 35_000 : playbackBudget;
     const startupDeadline = Date.now() + 3 * 60_000;
     let audioConnected = false;
     let nodes;
@@ -132,28 +134,33 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
             if (!track && !cacheOnly && !signal?.aborted) console.warn(`[Music] yt-dlp ${provider}: Lavalink could not load the resolved audio`);
             return track;
         } catch (error) {
-            if (!signal?.aborted) warn(`yt-dlp ${provider}: ${ytDlpErrorDetail(error)}`, error);
+            if (!signal?.aborted) log("DEBUG", "Music", `yt-dlp ${provider}: ${ytDlpErrorDetail(error)}`);
             return null;
         }
     }
 
+    function extractCandidates(provider, query, signal) {
+        return extractSearch(extractor, `${provider}4:${query.trim()}`, signal, extractExec).catch(error => {
+            if (!signal.aborted) log("DEBUG", "Music", `${provider}: ${ytDlpErrorDetail(error)}`);
+            return [];
+        });
+    }
+
     function startSoundCloudSearch(ctx, query) {
-        if (!embedded || !extractor || hostedSearch || ctx.player?.playing || ctx.player?.getData("audioTransition") || ctx.player?.queue.current ||
+        if ((!local && !embedded) || !extractor || (embedded && hostedSearch) || ctx.player?.playing ||
+            ctx.player?.getData("audioTransition") || ctx.player?.queue.current ||
             ctx.player?.queue.tracks.length || typeof checkedQuery(query, mediaHosts) !== "string") return;
         const controller = new AbortController();
         const signal = AbortSignal.any([shutdown.signal, ctx.audioSignal, controller.signal]);
         const search = {
             signal,
-            entries: extractSearch(extractor, `scsearch4:${query.trim()}`, signal, extractExec).catch(error => {
-                if (!signal.aborted) warn(`SoundCloud search: ${ytDlpErrorDetail(error)}`, error);
-                return [];
-            }),
+            entries: extractCandidates("scsearch", query, signal),
             cancel() {
                 controller.abort();
                 if (hostedSearch === search) hostedSearch = undefined;
             },
         };
-        hostedSearch = search;
+        if (embedded) hostedSearch = search;
         return search;
     }
 
@@ -287,7 +294,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         });
     }
 
-    async function join(interaction, ctx, channel = ctx.voice, moving = false) {
+    async function join(interaction, ctx, channel = ctx.voice, moving = false, onConnecting) {
         shutdown.signal.throwIfAborted();
         ctx.audioSignal?.throwIfAborted();
         assertVoice(interaction, channel);
@@ -303,6 +310,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         }
         activeVoice.set(ctx.guild.id, { expected: channel.id });
         try {
+            onConnecting?.(player);
             if (moving) await player.changeVoiceState({ voiceChannelId: channel.id });
             else await player.connect();
             for (let attempts = 0; attempts < 80; attempts++) {
@@ -356,22 +364,10 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                 return { tracks: [unresolved({ kind: "link", title, url: input.href, source: provider }, userId, candidate)] };
             }
             const providers = source === "scsearch" ? ["scsearch"] : source === "ytsearch" ? ["ytsearch"] : ["ytsearch", "scsearch"];
-            const extract = provider => extractSearch(extractor, `${provider}5:${input}`, signal, extractExec).catch(error => {
-                if (!signal.aborted) warn(`${provider}: ${ytDlpErrorDetail(error)}`, error);
-                return [];
-            });
-            const prepared = soundCloudSearch ? await soundCloudSearch.entries : [];
-            const results = prepared.length ? [prepared] : await Promise.all((soundCloudSearch ? ["ytsearch"] : providers).map(extract));
-            const tracks = results.flat().flatMap(entry => {
-                const uri = entry.webpage_url || entry.url;
-                const provider = streamProvider(uri);
-                if (!entry.title || !provider) return [];
-                const reference = { kind: "link", title: entry.title, author: entry.uploader || entry.channel || "Unknown artist",
-                    url: uri, source: provider, duration: Number(entry.duration) * 1_000 || 0 };
-                const candidate = { info: { ...reference, uri, sourceName: provider,
-                    soundCloudId: provider === "soundcloud" ? entry.id : undefined } };
-                return [unresolved(reference, userId, candidate, !source)];
-            });
+            const results = await Promise.all(providers.map(provider => provider === "scsearch" && soundCloudSearch
+                ? soundCloudSearch.entries : extractCandidates(provider, input, signal)));
+            const candidates = results.flat().map(extractedCandidate).filter(Boolean);
+            const tracks = candidates.map(candidate => unresolved(storeTrack(candidate), userId, candidate, !source));
             return { tracks, selection: true };
         }).catch(error => {
             if (error.name === "TimeoutError") throw new MusicError("Music search timed out. Try a direct link or `/playfile`.");
@@ -422,22 +418,33 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                         // A YouTube search result can load successfully even when the plugin cannot fetch its audio.
                         if (extractor && env.MUSIC_MEDIA_BASE_URL && !embedded && isLoopbackNode(node) &&
                             match.info.sourceName === "youtube" && !match.info.isStream) {
+                            if (local) plan.phases = plan.phases.filter(phase => phase !== "extract");
                             const cached = await providerTrack(node, match.info.uri, requester, match.info, signal, true);
+                            if (local && (cached || plan.query)) {
+                                plan.nativeFallback = match;
+                                plan.phases.push("nativeFallback");
+                            }
                             if (cached) return cached;
+                            if (local && plan.query) continue;
                         }
                         return match;
                     }
                 } else if (phase === "extract") {
-                    const uri = plan.candidate?.info.uri || reference.url;
+                    const info = plan.candidate?.info;
+                    const uri = info?.uri || reference.url;
                     const remaining = plan.expires - Date.now();
                     if (!extractor || !streamProvider(uri) || remaining <= 0) continue;
-                    const extracted = await audioStage(signal, Math.min(allowAlternateSource ? 11_000 : 17_000, remaining), child =>
-                        providerTrack(node, uri, requester, plan.candidate?.info, child)).catch(() => null);
+                    const cacheOnly = local && isLoopbackNode(node) && info?.sourceName === "youtube" && info.duration > 0 && !info.isStream;
+                    const budget = local ? (plan.query ? 20_000 : startBudget) : allowAlternateSource ? 11_000 : 17_000;
+                    const extracted = await audioStage(signal, Math.min(budget, remaining), child =>
+                        providerTrack(node, uri, requester, info, child, cacheOnly)).catch(() => null);
                     if (extracted) return extracted;
                 } else if (phase === "cache") {
-                    if (plan.direct?.info.sourceName !== "youtube" || allowAlternateSource) continue;
+                    if (plan.direct?.info.sourceName !== "youtube" || (allowAlternateSource && !local)) continue;
                     const cached = await providerTrack(node, plan.direct.info.uri, requester, plan.direct.info, signal, true);
                     if (cached) return cached;
+                } else if (phase === "nativeFallback") {
+                    return plan.nativeFallback;
                 } else if (phase === "match") {
                     const original = plan.candidate;
                     if (!allowAlternateSource || original?.info.sourceName !== "youtube") continue;
@@ -448,6 +455,35 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                         plan.alternate = alternate;
                         log("DEBUG", "Music", "Trying a matched SoundCloud recording.");
                         return alternate;
+                    }
+                } else if (phase === "candidates") {
+                    if (!plan.alternates) {
+                        const prepared = plan.search;
+                        const entries = !extractor ? [] : prepared && !prepared.signal.aborted ? await prepared.entries
+                            : await extractCandidates("scsearch", plan.query, signal);
+                        const tried = new Set([plan.candidate?.info.uri, reference.url]);
+                        const relevant = ({ info }) => {
+                            if (tried.has(info.uri) || !matchesSongQuery(info, plan.query)) return false;
+                            tried.add(info.uri);
+                            return true;
+                        };
+                        const publicTracks = entries.map(extractedCandidate).filter(Boolean).filter(relevant);
+                        if (!publicTracks.length) {
+                            const native = await searchTracks(node, plan.query, requester, { source: "scsearch", signal }).catch(() => null);
+                            publicTracks.push(...(native?.tracks || []).filter(relevant));
+                        }
+                        plan.alternates = [...publicTracks, ...plan.candidates.slice(1).filter(relevant)].slice(0, 2);
+                    }
+                    for (let alternate; (alternate = plan.alternates.shift());) {
+                        const { info } = alternate;
+                        const playable = (extractor && await providerTrack(node, info.uri, requester, info, signal,
+                            info.sourceName === "youtube" && !info.isStream)) || alternate;
+                        signal.throwIfAborted();
+                        if (playable?.encoded) {
+                            plan.candidate = alternate;
+                            if (plan.alternates.length) plan.phases.unshift("candidates");
+                            return playable;
+                        }
                     }
                 } else if (phase === "extractMatch" && plan.alternate && !plan.alternate.userData?.musicExtracted) {
                     const alternate = await providerTrack(node, plan.alternate.info.uri, requester, plan.alternate.info, signal);
@@ -460,11 +496,11 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         let preparation;
         function prepare(node, parent) {
             if (preparation?.node === node && media.isAvailable(preparation.track)) return preparation.pending;
-            if (!plan.expires) plan.expires = Date.now() + playbackBudget;
+            if (!plan.expires) plan.expires = Date.now() + startBudget;
             const entry = { node, pending:
                 audioStage(parent || shutdown.signal, Math.max(1, plan.expires - Date.now()), signal => findPlayable(node, signal))
                 .catch(error => {
-                    if (error.name === "TimeoutError") warn("Audio resolution deadline reached", error);
+                    if (error.name === "TimeoutError") log("DEBUG", "Music", "Audio resolution deadline reached.");
                     else if (!shutdown.signal.aborted) warn("Audio resolution", error);
                     return null;
                 }) };
@@ -472,6 +508,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
             void entry.pending.then(result => { entry.track = result; });
             return entry.pending;
         }
+        plan.prepare = prepare;
         track.resolve = async player => {
             if (startingPlayers.has(player)) startupTracks.add(track);
             const result = await prepare(player.node, player.getData?.("audioStartupSignal"));
@@ -484,7 +521,8 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
             delete track.resolve;
             delete track[UnresolvedTrackSymbol];
             Object.defineProperty(track, TrackSymbol, { value: true, configurable: true });
-            Object.assign(track, result, { userData: { ...result.userData, ...track.userData }, requester });
+            const musicReference = plan.query && result.info.uri !== reference.url ? storeTrack(result) || reference : reference;
+            Object.assign(track, result, { userData: { ...result.userData, ...track.userData, musicReference }, requester });
             return track;
         };
         return track;
@@ -533,10 +571,11 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         const plan = playbackPlans.get(track);
         if (plan && track.userData?.musicMediaMode === "direct") plan.direct = track;
         const canExtract = plan?.phases.includes("extract") && extractor && streamProvider(plan.candidate?.info.uri || plan.reference.url);
-        const canCache = plan?.phases.includes("cache") && plan.direct?.info.sourceName === "youtube" && !plan.allowAlternateSource;
+        const canCache = plan?.phases.includes("cache") && plan.direct?.info.sourceName === "youtube" && (!plan.allowAlternateSource || local);
         const canMatch = plan?.phases.includes("match") && plan.allowAlternateSource && plan.candidate?.info.sourceName === "youtube";
         const canExtractAlternate = plan?.phases.includes("extractMatch") && extractor && plan.alternate && !plan.alternate.userData?.musicExtracted;
-        if ((canExtract || canCache || canMatch || canExtractAlternate) && plan.expires > Date.now()) {
+        const canTryCandidate = plan?.phases.some(phase => phase === "candidates" || phase === "nativeFallback");
+        if ((canExtract || canCache || canMatch || canExtractAlternate || canTryCandidate) && plan.expires > Date.now()) {
             const retry = unresolved(plan.reference, plan.userId, plan.candidate, plan.allowAlternateSource, plan);
             if (startupTracks.has(track) || startingPlayers.has(player)) startupTracks.add(retry);
             player.queue.tracks.unshift(retry);
@@ -551,7 +590,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         player.playing = false;
     }
 
-    async function enqueue(interaction, ctx, tracks, { stored = false, first = false, allowAlternateSource = false } = {}) {
+    async function enqueue(interaction, ctx, tracks, { stored = false, first = false, allowAlternateSource = false, query, candidates } = {}) {
         if (!tracks.length) throw new MusicError("No playable tracks found.");
         const capacity = TRACK_LIMIT - (ctx.player?.queue.tracks.length || 0);
         if (capacity <= 0) throw new MusicError(`The queue is full (${TRACK_LIMIT} upcoming tracks).`);
@@ -565,7 +604,12 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         });
         const search = ctx.soundCloudSearch;
         const plan = playbackPlans.get(queued[0]);
-        if (search && plan?.allowAlternateSource && plan.candidate?.info.sourceName === "youtube") {
+        if (local && plan && query && allowAlternateSource) {
+            plan.query = query;
+            plan.candidates = candidates.map(candidate => playbackPlans.get(candidate)?.candidate || candidate);
+            plan.search = search;
+            plan.phases = ["native", "extract", "candidates", "cache"];
+        } else if (search && plan?.allowAlternateSource && plan.candidate?.info.sourceName === "youtube") {
             const node = nodeFor(ctx.guild.id);
             plan.preparedMatch = {
                 node,
@@ -573,12 +617,22 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                 pending: findSoundCloud(node, plan.candidate, { id: ctx.userId }, search.signal, search.entries),
             };
         }
-        const player = await join(interaction, ctx);
+        const prepareWhileJoining = local && extractor && media.filesEnabled && !ctx.player && ctx.audioSignal &&
+            plan?.candidate?.info.sourceName === "youtube" && !plan.candidate.info.isStream;
+        const joining = prepareWhileJoining ? new AbortController() : null;
+        const player = await join(interaction, ctx, ctx.voice, false, joining && (connecting => {
+            if (isLoopbackNode(connecting.node)) {
+                void plan.prepare(connecting.node, AbortSignal.any([ctx.audioSignal, shutdown.signal, joining.signal]));
+            }
+        })).catch(error => {
+            joining?.abort();
+            throw error;
+        });
         if (player.getData("idle")) clearTimeout(player.getData("idle"));
         await player.queue.add(queued, first ? 0 : undefined);
         if (!player.playing && !player.queue.current && !player.getData("audioTransition")) {
             try {
-                await audioStage(ctx.audioSignal || shutdown.signal, playbackBudget, async signal => {
+                await audioStage(ctx.audioSignal || shutdown.signal, startBudget, async signal => {
                     let finish;
                     const confirmed = new Promise(resolve => { finish = resolve; });
                     startingPlayers.set(player, finish);
@@ -934,7 +988,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
     return {
         manager, data, guard, nodeFor, audioStatus, playerFor, join, enqueue, lookup, unresolved, refresh, sync, scheduleIdle,
         startSoundCloudSearch,
-        playbackDeadline: action => action(AbortSignal.any([shutdown.signal, AbortSignal.timeout(playbackBudget)])),
+        playbackDeadline: action => action(AbortSignal.any([shutdown.signal, AbortSignal.timeout(startBudget)])),
         select, selected, consumeSelection: id => selections.delete(id), applyFilter, applySponsors, repair, storeTrack,
         serialize: (id, fn) => serial(controls, id, fn),
         voiceChannel: player => client.channels.cache.get(player.voiceChannelId),

@@ -15,6 +15,7 @@ const nativeMediaExtension = /\.(?:mp3|m4a|aac|ogg|opus|oga|flac|wav|mp4|webm|ai
 const otherMediaExtension = /\.(?:3g2|3gp|ac3|aif|amr|ape|au|avi|caf|dts|eac3|f4a|f4v|flv|gsm|m2ts|m4b|m4v|mka|mkv|mov|mp2|mpe?g|mts|mxf|ogv|ra|rm|rmvb|ts|tta|voc|w64|wmv|wv)$/i;
 const spotifyPath = /^\/(?:intl-[a-z-]+\/)?(?:embed\/)?(track|album|playlist|artist)\/([A-Za-z0-9]{22})\/?$/;
 const searchSources = ["ytsearch", "scsearch"];
+const versionTags = /\b(?:cover|remix|nightcore|slowed|sped up|mashup|karaoke|instrumental)\b/g;
 const execute = promisify(execFile);
 
 function customHosts(env = process.env) {
@@ -107,6 +108,28 @@ async function spotifyEmbed(item, signal) {
 
 function normalized(value) {
     return String(value || "").normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function matchesSongQuery(info, query) {
+    const title = normalized(info.title);
+    const requested = normalized(query);
+    const words = requested.split(" ").filter(Boolean);
+    const titleWords = new Set(title.split(" "));
+    const credits = new Set(normalized(`${info.title} ${info.author || ""}`).split(" "));
+    return words.length > 0 && !info.isStream && words.every(word => credits.has(word)) &&
+        words.some(word => titleWords.has(word)) &&
+        (title.match(versionTags) || []).every(version => requested.includes(version));
+}
+
+function extractedCandidate(entry) {
+    const uri = entry.webpage_url || entry.url;
+    const sourceName = streamProvider(uri);
+    if (!entry.title || !sourceName) return null;
+    return { info: {
+        uri, sourceName, title: entry.title, author: entry.artists?.join?.(" & ") || entry.uploader || entry.channel || "Unknown artist",
+        duration: Number(entry.duration) * 1_000 || 0, isStream: entry.live_status === "is_live",
+        soundCloudId: sourceName === "soundcloud" ? entry.id : undefined,
+    } };
 }
 
 function similarTrack(track, reference) {
@@ -242,7 +265,8 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     const useKnownInfo = provider === "youtube" && knownInfo?.sourceName === "youtube" && knownInfo.uri === input && !knownInfo.isStream;
     if ((!preferDirect || cacheOnly) && useKnownInfo && fallback) {
         // The download can reuse the search result's metadata and avoid a second yt-dlp invocation.
-        const hosted = await audioStage(signal, 11_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
+        const download = audioStage(signal, preferDirect ? 18_000 : 11_000, child => fallback(node, input, requester, binary, child));
+        const hosted = cacheOnly ? await download : await download.catch(() => null);
         signal?.throwIfAborted();
         const ready = resolvedProviderTrack(hosted, input, provider, knownInfo);
         if (ready || cacheOnly) return ready;
@@ -255,7 +279,7 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     // URL to yt-dlp so it can skip resolving the permalink again.
     const source = provider === "soundcloud" && /^\d{1,20}$/.test(knownInfo?.soundCloudId ?? "")
         ? `https://api.soundcloud.com/tracks/${knownInfo.soundCloudId}` : input;
-    const { stdout } = await audioStage(signal, provider === "soundcloud" ? 11_000 : 8_000, child => exec(binary, [...ytDlpOptions, "-q", "-f", format, "--output-na-placeholder", "null", "--print",
+    const { stdout } = await audioStage(signal, preferDirect ? 12_000 : provider === "soundcloud" ? 11_000 : 8_000, child => exec(binary, [...ytDlpOptions, "-q", "-f", format, "--output-na-placeholder", "null", "--print",
         '{"url":%(url)j,"title":%(title)j,"id":%(id)j,"duration":%(duration)j,"author":%(uploader)j,"artwork":%(thumbnail)j,"protocol":%(protocol)j}',
         "--", source], { maxBuffer: 65536, windowsHide: true, signal: child }));
     signal?.throwIfAborted();
@@ -273,7 +297,7 @@ async function directProviderTrack(node, input, requester, binary, exec = execut
     }
     // A separate Lavalink host may be unable to open a YouTube URL bound to the bot's IP.
     const loadCached = () => !fallback || signal?.aborted ? null :
-        audioStage(signal, 10_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
+        audioStage(signal, preferDirect ? 18_000 : 10_000, child => fallback(node, input, requester, binary, child)).catch(() => null);
     let track = provider === "youtube" && !preferDirect && !useKnownInfo && !knownInfo?.isStream ? await loadCached() : null;
     let usedDirect = false;
     if (!track) {
@@ -357,4 +381,4 @@ async function searchTracks(node, input, requester, options = {}) {
 }
 
 module.exports = { checkedQuery, customHosts, isDirectMediaUrl, nativeMediaExtension, parseSpotifyEmbed, spotifyItem, matchTrack, matchSoundCloudTrack,
-    storeTrack, searchTracks, streamProvider, directProviderTrack, extractSearch };
+    storeTrack, searchTracks, streamProvider, directProviderTrack, extractSearch, extractedCandidate, matchesSongQuery };

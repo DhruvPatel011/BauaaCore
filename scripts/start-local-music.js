@@ -42,6 +42,10 @@ function runBot() {
         if (existsSync(join(portableBin, "ffmpeg.exe"))) {
             process.env.PATH = [process.env.PATH, portableBin].filter(Boolean).join(delimiter);
         }
+        const portableExtractor = join(process.cwd(), "music-node", "yt-dlp.exe");
+        if (!process.env.MUSIC_YTDLP_PATH?.trim() && existsSync(portableExtractor)) {
+            process.env.MUSIC_YTDLP_PATH = portableExtractor;
+        }
     }
     handingOff = true;
     const bot = require("../src/index");
@@ -85,7 +89,9 @@ async function waitForLavalink(url, password) {
 
 async function start() {
     const automatic = process.argv[2] === "--auto";
-    const role = automatic ? getInstanceRole() : "music";
+    const onRender = process.env.RENDER === "true";
+    const role = onRender ? "general" : automatic ? getInstanceRole() : "music";
+    if (onRender) process.env.BAUAA_INSTANCE_ROLE = role;
     bridgeConsole();
     terminal.begin(role);
     process.on("SIGINT", stopStartup);
@@ -95,8 +101,8 @@ async function start() {
     if (missing.length) throw new Error(`Set ${missing.join(" and ")} in .env.`);
 
     const password = process.env.LAVALINK_PASSWORD;
-    if (automatic && (process.platform !== "win32" || process.env.RENDER === "true" || !password ||
-        !handlesCommand(role, true))) return runBot();
+    if (onRender || (automatic && (process.platform !== "win32" || !password ||
+        !handlesCommand(role, true)))) return runBot();
 
     let url;
     try {
@@ -166,6 +172,7 @@ async function start() {
     }
 
     checkingLavalink = false;
+    process.env.BAUAA_LOCAL_LAVALINK = "1";
     process.env.MUSIC_MEDIA_BASE_URL ||= `http://127.0.0.1:${process.env.PORT || "10000"}`;
     if (!automatic) process.env.BAUAA_INSTANCE_ROLE = role;
     runBot();

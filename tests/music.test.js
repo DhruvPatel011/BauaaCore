@@ -563,6 +563,8 @@ test("music controls update one public panel without routine replies and preserv
     let failYouTube = false;
     let stallYouTube = false;
     let allowProgress = true;
+    let deferVoice = false;
+    let deliverVoice;
     let session = "lavalink-session";
     const cachedAudioOrigin = "http://127.0.0.1:10000";
     const audioLoads = [];
@@ -598,7 +600,8 @@ test("music controls update one public panel without routine replies and preserv
                 const data = identifier === "scsearch:second song Artist" ? [secondAlternate] : [alternate];
                 return res.end(JSON.stringify({ loadType: "search", data }));
             }
-            if (identifier === tracks[0].info.uri) return res.end(JSON.stringify({ loadType: "track", data: tracks[0] }));
+            const linkedTrack = tracks.find(item => item.info.uri === identifier);
+            if (linkedTrack) return res.end(JSON.stringify({ loadType: "track", data: linkedTrack }));
             if (identifier === alternate.info.uri) return res.end(JSON.stringify({ loadType: "track", data: alternate }));
             if (identifier === extracted.info.uri) return res.end(JSON.stringify({ loadType: "track", data: extracted }));
             return res.end(JSON.stringify({ loadType: "playlist", data: { info: { name: "Test playlist", selectedTrack: -1 }, tracks } }));
@@ -646,8 +649,12 @@ test("music controls update one public panel without routine replies and preserv
         voiceStates: { cache: new Collection([[userId, { channel: voice }]]) }, channels: { cache: new Collection([[voiceId, voice]]) } };
     guild.shard = { send: packet => {
         if (!packet.d.channel_id) return;
-        client.emit("raw", { t: "VOICE_SERVER_UPDATE", d: { guild_id: guildId, endpoint: "discord.voice.test:443", token: "test-voice-token" } });
-        client.emit("raw", { t: "VOICE_STATE_UPDATE", d: { guild_id: guildId, user_id: botId, channel_id: voiceId, session_id: "voice-session" } });
+        const deliver = () => {
+            client.emit("raw", { t: "VOICE_SERVER_UPDATE", d: { guild_id: guildId, endpoint: "discord.voice.test:443", token: "test-voice-token" } });
+            client.emit("raw", { t: "VOICE_STATE_UPDATE", d: { guild_id: guildId, user_id: botId, channel_id: voiceId, session_id: "voice-session" } });
+        };
+        if (deferVoice) deliverVoice = deliver;
+        else deliver();
     } };
     client.guilds = { cache: new Collection([[guildId, guild]]) };
     const text = { id: textId, isSendable: () => true, async send(payload) {
@@ -813,12 +820,25 @@ test("music controls update one public panel without routine replies and preserv
     await music.close();
     await t.test("local YouTube playback uses cached audio before the native plugin", async t => {
         let cacheAvailable = true;
+        let downloads = 0;
         const local = installMusic(client, {
-            data: { settings: async () => settings }, env: { ...env, MUSIC_MEDIA_BASE_URL: cachedAudioOrigin },
+            data: { settings: async () => settings }, env: { ...env, BAUAA_LOCAL_LAVALINK: "1", MUSIC_MEDIA_BASE_URL: cachedAudioOrigin },
             async extractExec(_, args, { encoding }) {
-                assert.equal(args.at(-1), tracks[0].info.uri);
-                assert.equal(encoding, "buffer");
-                return { stdout: Buffer.alloc(cacheAvailable ? 2048 : 0) };
+                if (encoding === "buffer") {
+                    downloads++;
+                    return { stdout: Buffer.alloc(cacheAvailable ? 2048 : 0) };
+                }
+                if (args.at(-1) === "scsearch4:Second song") {
+                    return { stdout: JSON.stringify({ entries: [
+                        { id: "1233", title: "Second song karaoke", uploader: "Artist", duration: 90, webpage_url: alternate.info.uri },
+                        { id: "1234", title: "Second song", uploader: "Another uploader", duration: 90, webpage_url: secondAlternate.info.uri },
+                    ] }) };
+                }
+                if (args.at(-1) === "https://api.soundcloud.com/tracks/1234") {
+                    return { stdout: JSON.stringify({ id: "1234", title: "Second song", author: "Another uploader", duration: 90,
+                        url: extracted.info.uri, protocol: "https" }) };
+                }
+                return { stdout: JSON.stringify({ entries: [] }) };
             },
         });
         t.after(() => local.close());
@@ -832,7 +852,17 @@ test("music controls update one public panel without routine replies and preserv
         failYouTube = true;
         const command = local.commands.find(item => item.data.name === "play");
         const play = interaction({ query: "First song" });
-        await command.execute(play);
+        const playsBeforeJoin = sent.length;
+        deferVoice = true;
+        const pending = command.execute(play);
+        try {
+            await waitFor(() => deliverVoice && downloads === 1);
+            assert.equal(sent.length, playsBeforeJoin);
+        } finally {
+            deferVoice = false;
+            deliverVoice?.();
+        }
+        await pending;
         assert.equal(play.deleted, true);
         assert.equal(audioLoads.length, 1);
         assert.equal(current.encoded, extracted.encoded);
@@ -842,12 +872,32 @@ test("music controls update one public panel without routine replies and preserv
         end();
         await waitFor(() => !local.playerFor(guildId)?.queue.current);
         cacheAvailable = false;
+        const repeat = interaction({ query: tracks[0].info.uri });
+        await command.execute(repeat);
+        assert.equal(repeat.deleted, true);
+        assert.equal(downloads, 1);
+        assert.equal(audioLoads.length, 2);
+        assert.equal(audioLoads[1], audioLoads[0]);
+
+        end();
+        await waitFor(() => !local.playerFor(guildId)?.queue.current);
         failYouTube = false;
-        const fallback = interaction({ query: tracks[0].info.uri });
+        const fallback = interaction({ query: tracks[1].info.uri });
         await command.execute(fallback);
         assert.equal(fallback.deleted, true);
-        assert.equal(audioLoads.length, 1);
-        assert.equal(current.encoded, tracks[0].encoded);
+        assert.equal(audioLoads.length, 2);
+        assert.equal(current.encoded, tracks[1].encoded);
+
+        end();
+        await waitFor(() => !local.playerFor(guildId)?.queue.current);
+        failYouTube = true;
+        const fallbackByName = interaction({ query: "Second song" });
+        await command.execute(fallbackByName);
+        assert.equal(fallbackByName.deleted, true);
+        assert.equal(local.playerFor(guildId).queue.current.info.sourceName, "soundcloud");
+        assert.equal(local.playerFor(guildId).queue.current.info.uri, secondAlternate.info.uri);
+        assert.equal(local.storeTrack(local.playerFor(guildId).queue.current).url, secondAlternate.info.uri);
+        failYouTube = false;
     });
 
     await t.test("hosted play prepares the match before a native stall and reports a late failure only once", async t => {

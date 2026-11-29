@@ -29,39 +29,22 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --tag bauaacore:render-test .
-      - name: Check both processes in the same container
+      - name: Check that Render starts in general mode
         run: |
           cat > "$RUNNER_TEMP/render-bot.js" <<'EOF'
           const assert = require("node:assert/strict");
           const http = require("node:http");
 
-          assert.equal(process.env.BAUAA_INSTANCE_ROLE, "all");
-          assert.equal(process.env.LAVALINK_URL, "http://127.0.0.1:2333");
-          assert.equal(process.env.MUSIC_MEDIA_BASE_URL, "http://127.0.0.1:11000");
-          const server = http.createServer(async (_req, res) => {
-              try {
-                  const result = await fetch(`${process.env.LAVALINK_URL}/v4/info`, {
-                      headers: { Authorization: process.env.LAVALINK_PASSWORD },
-                      signal: AbortSignal.timeout(2000),
-                  });
-                  assert.ok(result.ok);
-                  const info = await result.json();
-                  assert.equal(info.version.semver, "4.2.2");
-                  assert.ok(info.sourceManagers.includes("youtube"));
-                  assert.ok(info.sourceManagers.includes("soundcloud"));
-                  res.end("Ready");
-              } catch (error) {
-                  res.writeHead(503).end(error.message);
-              }
-          });
+          assert.equal(process.env.BAUAA_INSTANCE_ROLE, "general");
+          assert.equal(process.env.BAUAA_RENDER_LOGS, "1");
+          const server = http.createServer((_req, res) => res.end("Ready"));
           server.listen(Number(process.env.PORT), "0.0.0.0");
           process.on("SIGTERM", () => server.close());
           EOF
 
-          container=$(docker run --detach --publish 127.0.0.1:18080:11000 --env PORT=11000 \
+          container=$(docker run --detach --publish 127.0.0.1:18080:11000 --env PORT=11000 --env BAUAA_INSTANCE_ROLE=all \
               --mount "type=bind,src=$RUNNER_TEMP/render-bot.js,dst=/app/src/index.js,readonly" bauaacore:render-test)
           trap 'docker logs "$container"; docker rm -f "$container"' EXIT
           curl --fail --silent --show-error --retry 40 --retry-delay 2 --retry-all-errors --max-time 4 http://127.0.0.1:18080/
-          docker exec "$container" ffmpeg -v error -f lavfi -i sine=frequency=440:duration=0.25 -c:a libmp3lame -f mp3 /tmp/audio-check.mp3
           docker stop --time 25 "$container"
           test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" -eq 0

@@ -99,6 +99,7 @@ function bridgeConsole() {
 function javaLevel(line, stream) {
     const code = /^\s*(?:\[Lavalink\]\s*)?(TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\b/i.exec(line)?.[1].toUpperCase();
     if (javaOptionsLine.test(line) || /^\s+at\s/.test(line)) return "DEBUG";
+    if (/^\[Lavalink\] WARN (?:Loading formats either failed to load or were skipped due to missing fields|Suspicious exception for playback of .*AllClientsFailedException)/.test(line)) return "DEBUG";
     if (code === "ERROR" || code === "FATAL" || /^(?:Caused by:|Exception in thread)/.test(line)) return "ERROR";
     if (/\b(?:insecure|unauthenticated|(?:authentication|authorization|certificate|TLS) (?:disabled|failed|expired|invalid))\b/i.test(line)) return "WARNING";
     if (code === "WARN" || code === "WARNING") return "WARNING";

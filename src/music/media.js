@@ -26,6 +26,7 @@ const opusOutput = ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "libopus", "-a
 function createMediaCache(address, exec = execute) {
     const audio = new Map();
     const cachedTracks = new WeakMap();
+    const youtubeAudio = new Map();
     let origin;
     let bytes = 0;
     let busy = false;
@@ -38,15 +39,27 @@ function createMediaCache(address, exec = execute) {
         }
     }
 
-    async function renderAudio(command, args, signal) {
+    async function renderAudio(command, args, signal, timeout = 12_000) {
         const { stdout } = await exec(command, args, {
-            timeout: 12_000, encoding: "buffer", maxBuffer: maxTrackBytes, windowsHide: true, signal,
+            timeout, encoding: "buffer", maxBuffer: maxTrackBytes, windowsHide: true, signal,
         });
         return stdout;
     }
 
-    async function cacheAudio(node, requester, makeAudio, fixedExtension, signal) {
-        if (!origin || busy || signal?.aborted) return null;
+    async function loadCachedAudio(node, id, requester, signal) {
+        const entry = audio.get(id);
+        if (!entry || entry.expires <= Date.now()) return null;
+        const result = await loadTracks(node, { query: `${origin}${mediaPrefix}${id}.${entry.extension}` }, requester, signal).catch(() => null);
+        const track = signal?.aborted ? null : result?.tracks?.[0];
+        if (track) cachedTracks.set(track, id);
+        return track || null;
+    }
+
+    async function cacheAudio(node, requester, makeAudio, fixedExtension, signal, youtubeUrl) {
+        if (!origin || signal?.aborted) return null;
+        const saved = youtubeAudio.get(youtubeUrl);
+        if (saved && audio.get(saved)?.expires > Date.now()) return loadCachedAudio(node, saved, requester, signal);
+        if (busy) return null;
         busy = true;
         try {
             const stdout = await makeAudio();
@@ -56,13 +69,12 @@ function createMediaCache(address, exec = execute) {
             const id = randomBytes(18).toString("base64url");
             const extension = fixedExtension || (stdout.readUInt32BE(0) === 0x1a45dfa3 ? "webm" : "m4a");
             const type = { webm: "audio/webm", m4a: "audio/mp4", opus: "audio/ogg" }[extension];
-            audio.set(id, { body: stdout, extension, type, expires: Date.now() + 7200000 });
+            audio.set(id, { body: stdout, extension, type, expires: Date.now() + 7200000, youtubeUrl });
             bytes += stdout.length;
-            const result = await loadTracks(node, { query: `${origin}${mediaPrefix}${id}.${extension}` }, requester, signal).catch(() => null);
-            const track = signal?.aborted ? null : result?.tracks?.[0];
-            if (track) cachedTracks.set(track, id);
-            else remove(id);
-            return track || null;
+            const track = await loadCachedAudio(node, id, requester, signal);
+            if (track && youtubeUrl) youtubeAudio.set(youtubeUrl, id);
+            if (!track) remove(id);
+            return track;
         } finally {
             busy = false;
         }
@@ -70,7 +82,7 @@ function createMediaCache(address, exec = execute) {
 
     function load(node, input, requester, binary, signal) {
         const args = [...ytDlpOptions, "--max-filesize", "16M", "-q", "-f", format, "-o", "-", "--", input];
-        return cacheAudio(node, requester, () => renderAudio(binary, args, signal), undefined, signal);
+        return cacheAudio(node, requester, () => renderAudio(binary, args, signal, 18_000), undefined, signal, input);
     }
 
     function loadHls(node, input, requester, signal) {
@@ -114,6 +126,7 @@ function createMediaCache(address, exec = execute) {
         const entry = audio.get(id);
         if (!entry) return;
         bytes -= entry.body.length;
+        if (youtubeAudio.get(entry.youtubeUrl) === id) youtubeAudio.delete(entry.youtubeUrl);
         audio.delete(id);
     }
 

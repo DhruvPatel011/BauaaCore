@@ -20,7 +20,7 @@ lavalink:
       nico: false
     youtubePlaylistLoadLimit: 5
     trackStuckThresholdMs: 8000
-    playerUpdateInterval: 3
+    playerUpdateInterval: 1
     soundcloudFilterOutPreviewTracks: true
 
 plugins:

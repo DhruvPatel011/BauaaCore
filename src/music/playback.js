@@ -97,7 +97,7 @@ async function queuePlayInput(music, interaction, ctx, command, query, options, 
     }
     const tracks = result.selection ? result.tracks.slice(0, 1) : result.tracks;
     const added = await music.enqueue(interaction, ctx, tracks, { stored: result.matched, first: options.first,
-        allowAlternateSource: command === "play" && result.selection });
+        allowAlternateSource: command === "play" && result.selection, query, candidates: result.tracks });
     return tracks.length === 1 ? `Queued **${result.matched ? musicText(tracks[0].title) : trackTitle(tracks[0])}**.` : queued(added, result.name);
 }
 
