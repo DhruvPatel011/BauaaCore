@@ -164,11 +164,13 @@ test("prompt: priority order and injection hardening", () => {
 test("classify: greeting / short question / coding / tutorial / follow-up / complete code / emotional", () => {
     assert.equal(classifyMessage("hi").type, "greeting");
     assert.equal(classifyMessage("Bhai kya haal hai?").type, "greeting");
+    assert.equal(classifyMessage("Hey, what is photosynthesis?").type, "short_question");
     assert.equal(classifyMessage("capital of France?").type, "short_question");
     assert.equal(classifyMessage("my node.js code throws an error").type, "coding");
     assert.equal(classifyMessage("give me the complete file for the bot code").type, "complete_code");
     assert.equal(classifyMessage("explain recursion step by step").type, "tutorial");
     assert.equal(classifyMessage("usko improve karo", { hasHistory: true }).type, "followup");
+    assert.equal(classifyMessage("Mera matlab kuch aur tha", { hasHistory: true }).type, "followup");
     assert.notEqual(classifyMessage("usko improve karo", { hasHistory: false }).type, "followup");
     assert.equal(classifyMessage("i feel so lonely today").type, "emotional");
     assert.equal(classifyMessage("lol you are useless").type, "banter");
@@ -911,7 +913,7 @@ test("handler: Very Toxic keeps different model roasts and rotates fallbacks whe
     for (const [content, userId] of [
         ["Nice", U1],
         ["Tu mc hain", U1],
-        ["Repeated answer kyu diya", U2],
+        ["Nice try", U2],
         ["No way", U1],
         ["Vo noob hain, Gujarati ma jawab aapo.", U1],
         ["I'm feeling hopeless", U1],
@@ -937,6 +939,66 @@ test("handler: Very Toxic keeps different model roasts and rotates fallbacks whe
     assert.equal(emotionalReply, "Ye kaafi mushkil lag raha hai.");
     assert.match(prompts[4], /RESPONSE LANGUAGE FOR THIS MESSAGE: Reply in natural Gujarati/);
     assert.match(prompts[5], /Respond calmly to genuine distress/);
+});
+
+test("handler: Very Toxic answers a real question and its correction in context", async () => {
+    await setupGuild("very_toxic");
+    const requests = [];
+    const original = "Stock ka dilution tab hota hai jab company naye shares issue karti hai.";
+    const corrected = "Arre, coffee ki baat thi. Baraf pighalti hai toh paani badhta hai aur coffee halki ho jaati hai.";
+    mockCreate(async body => {
+        requests.push(body);
+        return streamOf([requests.length === 1 ? original : corrected]);
+    });
+
+    const first = makeMessage({ content: "Hey, dilution kya hota hai?" });
+    await messageCreate.execute(first);
+    await waitIdle();
+    const next = makeMessage({ content: "Mera matlab iced coffee mein tha" });
+    await messageCreate.execute(next);
+    await waitIdle();
+
+    assert.deepEqual(first.replies, [original]);
+    assert.deepEqual(next.replies, [corrected]);
+    assert.deepEqual(requests[1].messages.slice(1).map(item => item.content), [first.content, original, next.content]);
+    assert.match(requests[1].messages[0].content, /add what was missing/);
+    for (const request of requests) assert.doesNotMatch(request.messages[0].content, /one sharp, profane punchline/);
+});
+
+test("handler: regenerates a recycled reply once and remembers only the reply it posts", async () => {
+    await setupGuild();
+    const firstAnswer = "Hey, kya haal?";
+    const freshAnswer = "Arey hi, phir mil gaye!";
+    const requests = [];
+    mockCreate(async body => {
+        requests.push(body);
+        return streamOf([[firstAnswer, "Hey kya haal! 😊", freshAnswer, freshAnswer][requests.length - 1]]);
+    });
+
+    for (const [content, answer] of [["Hey", firstAnswer], ["Hi again, Zoya!", freshAnswer], ["Repeat that exactly", freshAnswer]]) {
+        const message = makeMessage({ content });
+        await messageCreate.execute(message);
+        await waitIdle();
+        assert.deepEqual(message.replies, [answer]);
+        assert.equal(conversations.getConversation(G1, U1).at(-1).parts[0].text, answer);
+    }
+
+    assert.equal(requests.length, 4);
+    assert.match(requests[2].messages[0].content, /The draft reused a recent reply/);
+    assert.deepEqual(requests[1].messages.slice(1), requests[2].messages.slice(1));
+});
+
+test("handler: repeated invalid social replies use different local fallbacks", async () => {
+    await setupGuild();
+    mockCreate(async () => streamOf(["As an AI, I'm here to help!"]));
+    const previous = makeMessage({ content: "Hello!" });
+    await messageCreate.execute(previous);
+    await waitIdle();
+    const next = makeMessage({ content: "Hi Zoya!" });
+    await messageCreate.execute(next);
+    await waitIdle();
+    assert.deepEqual(previous.replies, ["Hey, kya haal?"]);
+    assert.deepEqual(next.replies, ["Arey hi, kaise ho?"]);
 });
 
 test("handler: keeps a complete short reaction and skips the rest of a long social reply", async () => {

@@ -115,6 +115,10 @@ function buildSystemPrompt(mood = "default", options = {}) {
     } else if (LENGTH_GUIDANCE[conversationType]) {
         turn.push(`STYLE FOR THIS MESSAGE: ${LENGTH_GUIDANCE[conversationType]}`);
     }
+    if (mood === "very_toxic" && !liveSearch && !roast && !notes.length &&
+        conversationType !== "emotional" && conversationType !== "dismissal") {
+        turn.push("Use the mood's blunt voice while answering the actual question or task in full.");
+    }
 
     for (const note of notes) {
         const cleaned = neutralize(note);

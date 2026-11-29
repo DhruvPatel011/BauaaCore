@@ -10,7 +10,7 @@ const DEFAULT_CONFIG = {
 const MOODS = {
     default: {
         label: "Default",
-        temperature: 0.4,
+        temperature: 0.55,
         prompt:
             "Sound like a thoughtful, confident chat partner. Give a direct answer in plain language, " +
             "with enough context to make it useful. Keep a touch of warmth without overdoing it.",
@@ -225,9 +225,10 @@ const MOODS = {
     },
 };
 
+const ROAST_TYPES = new Set(["greeting", "reaction", "affection", "provocation", "banter"]);
+
 function usesRoastReply(mood, conversationType, appNotes) {
-    return mood === "very_toxic" && conversationType !== "emotional" &&
-        conversationType !== "dismissal" && !appNotes.length;
+    return mood === "very_toxic" && ROAST_TYPES.has(conversationType) && !appNotes.length;
 }
 
 function readInt(name, fallback, min, max) {

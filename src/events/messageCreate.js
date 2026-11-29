@@ -18,7 +18,7 @@ const { getCustomInstructions } = require("../ai/instructionManager");
 const memoryManager = require("../ai/memoryManager");
 const usage = require("../ai/usageLimiter");
 const { redactPrivateData, stripControlChars } = require("../ai/contentFilters");
-const { splitMessage, SHORT_CHAT_TYPES, formatShortChatReply } = require("../ai/messageUtils");
+const { splitMessage, SHORT_CHAT_TYPES, formatShortChatReply, isRepeatedChatReply } = require("../ai/messageUtils");
 const {
     createAIError,
     getFriendlyError,
@@ -36,6 +36,7 @@ const handledMessages = new Map();
 const rateNotices = new Map();
 
 const MAX_MESSAGE_LENGTH = 12000;
+const DUPLICATE_REPLY_TIMEOUT_MS = 6000;
 const HANDLED_TTL_MS = 2 * 60 * 1000;
 const NO_MENTIONS = { parse: [], repliedUser: false };
 
@@ -235,6 +236,7 @@ async function processAIMessage({
         const shortChat = !liveSearch && (roast || SHORT_CHAT_TYPES.has(context.conversationType));
         const shortOptions = {
             type: context.conversationType, language: language.key, mood: config.mood, bauaaMentioned, roast,
+            recentReplies: history.slice(-8).filter(item => item.role === "model").map(item => item.parts[0].text),
         };
         if (context.conversationType === "dismissal") {
             const response = formatShortChatReply("", shortOptions);
@@ -288,11 +290,9 @@ async function processAIMessage({
             }
         }
 
-        const meta = {};
+        let meta = {};
         const mood = MOODS[config.mood] || MOODS.default;
-
-        // Wait for a complete response so secrets split across chunks cannot reach Discord.
-        const response = await generateAIResponseStream({
+        const generation = {
             history: searchHistory ?? context.history,
             message: safeUserMessage,
             systemPrompt,
@@ -301,7 +301,10 @@ async function processAIMessage({
             temperature: liveSearch ? 0.3 : mood.temperature,
             liveSearch,
             meta,
-        });
+        };
+
+        // Wait for a complete response so secrets split across chunks cannot reach Discord.
+        const response = await generateAIResponseStream(generation);
 
         if (superseded()) return;
 
@@ -316,10 +319,37 @@ async function processAIMessage({
             return;
         }
 
-        const screened = redactPrivateData(response);
-        const chatReply = shortChat
-            ? formatShortChatReply(meta.finishReason === "length" ? "" : screened, shortOptions)
-            : screened;
+        const formatReply = (text, result) => {
+            const screened = redactPrivateData(text);
+            return shortChat
+                ? formatShortChatReply(result.finishReason === "length" ? "" : screened, shortOptions)
+                : screened;
+        };
+        const repeatsHistory = text => isRepeatedChatReply(text, history, safeUserMessage,
+            shortChat || context.conversationType === "reaction");
+        let chatReply = formatReply(response, meta);
+
+        if (!appNotes.length && meta.finishReason !== "length" && repeatsHistory(chatReply) &&
+            usage.consumeGuildBudget(guildId).allowed) {
+            const retryMeta = {};
+            try {
+                const retry = await generateAIResponseStream({
+                    ...generation,
+                    systemPrompt: `${systemPrompt}\n\nThe draft reused a recent reply. Respond to the latest message with a fresh, specific answer. For a follow-up, address the new detail directly.`,
+                    signal: AbortSignal.any([generation.signal, AbortSignal.timeout(DUPLICATE_REPLY_TIMEOUT_MS)]),
+                    meta: retryMeta,
+                });
+                const revisedReply = formatReply(retry, retryMeta);
+                if (revisedReply && retryMeta.finishReason !== "length" && !repeatsHistory(revisedReply)) {
+                    chatReply = revisedReply;
+                    meta = retryMeta;
+                }
+            } catch {
+                // The first screened reply is still usable if regeneration fails.
+            }
+        }
+
+        if (superseded()) return;
         saveConversation(guildId, userId, safeUserMessage, chatReply);
 
         const finalText = !shortChat && meta.finishReason === "length"

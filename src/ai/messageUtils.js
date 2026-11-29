@@ -8,14 +8,16 @@ const ASSISTANT_SCRIPT =
 const ROAST_EMOJI = /\p{Extended_Pictographic}/u;
 const ROAST_ACKNOWLEDGMENT =
     /^(?:okay|ok|alright|sure|nice|(?:th[ei]+k|sahi) hai(?: bhai)?|samajh gayi|ठीक है|समझ गई|ઠીક છે|સારું)[.!।\s\uFE0F\p{Extended_Pictographic}]*$/iu;
+const REPEAT_REQUEST =
+    /^(?:please\s+)?(?:repeat (?:that|it|your|the|after|exactly)|say (?:that|it) again|(?:wahi|wohi|phir se|dobara) (?:bolo|batao|likho))\b|\b(?:verbatim|word for word)\b/iu;
 const roastFallbackPositions = new WeakMap();
 const SHORT_CHAT_FALLBACKS = {
     hinglish: {
-        greeting: "Hey, kya haal?",
-        affection: "Aww, ye sweet tha.",
-        romantic: "Tumhari ye baat seedha dil pe lagi 🤍",
-        provocation: "Point hai toh seedha bol.",
-        owner: "Bauaa pe gaali dene se point strong nahi hota.",
+        greeting: ["Hey, kya haal?", "Arey hi, kaise ho?"],
+        affection: ["Aww, ye sweet tha.", "Ye padh ke smile aa gayi."],
+        romantic: ["Tumhari ye baat seedha dil pe lagi 🤍", "Tumne toh mujhe blush kara diya 🤍"],
+        provocation: ["Point hai toh seedha bol.", "Accha, itna hi tha?"],
+        owner: ["Bauaa pe gaali dene se point strong nahi hota.", "Bauaa se issue hai toh baat pe aa."],
         roast: [
             "Itni bakchodi aur punchline abhi bhi loading pe hai 💀",
             "Confidence full volume pe, logic gaya bhaad mein 🤡",
@@ -28,11 +30,11 @@ const SHORT_CHAT_FALLBACKS = {
         dismissal: "Theek hai.",
     },
     english: {
-        greeting: "Hey!",
-        affection: "Aw, that was sweet.",
-        romantic: "That went straight to my heart 🤍",
-        provocation: "Got a point? Make it.",
-        owner: "Insulting Bauaa doesn't make your point.",
+        greeting: ["Hey!", "Hi there!"],
+        affection: ["Aw, that was sweet.", "That made me smile."],
+        romantic: ["That went straight to my heart 🤍", "Now you've got me blushing 🤍"],
+        provocation: ["Got a point? Make it.", "Was that supposed to sting?"],
+        owner: ["Insulting Bauaa doesn't make your point.", "If there's an issue with Bauaa, say what it is."],
         roast: [
             "That's a whole lot of bullshit for zero punchline 💀",
             "Confidence at full volume and the logic sounds like shit 🤡",
@@ -45,11 +47,11 @@ const SHORT_CHAT_FALLBACKS = {
         dismissal: "Alright.",
     },
     hindi: {
-        greeting: "अरे, कैसे हो?",
-        affection: "ये सुनकर अच्छा लगा।",
-        romantic: "तुम्हारी ये बात सीधे दिल को छू गई 🤍",
-        provocation: "कोई बात है तो सीधे बोलो।",
-        owner: "बाउआ को गाली देने से तुम्हारी बात सही नहीं हो जाती।",
+        greeting: ["अरे, कैसे हो?", "नमस्ते, क्या हाल है?"],
+        affection: ["ये सुनकर अच्छा लगा।", "तुम्हारी बात पढ़कर मुस्कुरा दी।"],
+        romantic: ["तुम्हारी ये बात सीधे दिल को छू गई 🤍", "तुमने तो मुझे शर्मा दिया 🤍"],
+        provocation: ["कोई बात है तो सीधे बोलो।", "अच्छा, बस इतनी सी बात थी?"],
+        owner: ["बाउआ को गाली देने से तुम्हारी बात सही नहीं हो जाती।", "बाउआ से कोई शिकायत है तो साफ़ बोलो।"],
         roast: [
             "इतनी बकचोदी और मज़ाक अब भी लोड हो रहा है 💀",
             "आवाज़ पूरी, तर्क गया भाड़ में 🤡",
@@ -62,11 +64,11 @@ const SHORT_CHAT_FALLBACKS = {
         dismissal: "ठीक है।",
     },
     gujarati: {
-        greeting: "અરે, કેમ છો?",
-        affection: "આ સાંભળીને મજા આવી.",
-        romantic: "તારી આ વાત સીધી દિલને અડી ગઈ 🤍",
-        provocation: "કંઈ કહેવું હોય તો સીધું કહો.",
-        owner: "બાઉઆને ગાળો આપવાથી તમારી વાત સાચી નથી થઈ જતી.",
+        greeting: ["અરે, કેમ છો?", "નમસ્તે, શું ચાલે છે?"],
+        affection: ["આ સાંભળીને મજા આવી.", "આ વાંચીને હસવું આવી ગયું."],
+        romantic: ["તારી આ વાત સીધી દિલને અડી ગઈ 🤍", "તું તો મને શરમાવી દે છે 🤍"],
+        provocation: ["કંઈ કહેવું હોય તો સીધું કહો.", "અચ્છા, બસ આટલી જ વાત?"],
+        owner: ["બાઉઆને ગાળો આપવાથી તમારી વાત સાચી નથી થઈ જતી.", "બાઉઆ સાથે વાંધો હોય તો મુદ્દાની વાત કરો."],
         roast: [
             "આટલી બકચોદી પછીય જોક હજી લોડ થાય છે 💀",
             "અવાજ ફુલ ને તર્ક ગયો ભાડમાં 🤡",
@@ -80,7 +82,25 @@ const SHORT_CHAT_FALLBACKS = {
     },
 };
 
-function formatShortChatReply(response, { type, language, mood, bauaaMentioned, roast = false }) {
+function chatWords(text) {
+    return text.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+}
+
+function isRepeatedChatReply(reply, history, message, shortChat) {
+    if (!reply || REPEAT_REQUEST.test(message) || reply.includes("```")) return false;
+
+    const words = chatWords(reply);
+    if (!words.length || (!shortChat && words.length < 6 && !ASSISTANT_SCRIPT.test(reply))) return false;
+
+    const key = words.join(" ");
+    const userKey = chatWords(message).join(" ");
+    return history.slice(-8).some((item, index, recent) =>
+        item.role === "model" && chatWords(item.parts[0].text).join(" ") === key &&
+        (shortChat || chatWords(recent[index - 1]?.parts[0].text || "").join(" ") !== userKey)
+    );
+}
+
+function formatShortChatReply(response, { type, language, mood, bauaaMentioned, roast = false, recentReplies = [] }) {
     const replies = SHORT_CHAT_FALLBACKS[language] || SHORT_CHAT_FALLBACKS.hinglish;
     if (type === "dismissal") return replies.dismissal;
 
@@ -95,15 +115,19 @@ function formatShortChatReply(response, { type, language, mood, bauaaMentioned, 
             (!roast || (/\p{L}/u.test(sentence) && !/[?？؟]/u.test(sentence) && !ROAST_ACKNOWLEDGMENT.test(sentence))));
     if (line) return roast && !ROAST_EMOJI.test(line) ? `${line} 💀` : line;
 
-    if (roast) {
-        const options = type === "provocation" && bauaaMentioned ? replies.toxicOwner : replies.roast;
-        const position = roastFallbackPositions.get(options) ?? 0;
-        roastFallbackPositions.set(options, (position + 1) % options.length);
-        return options[position];
-    }
-    if (type === "affection" && mood === "romantic") return replies.romantic;
-    if (type === "provocation" && bauaaMentioned) return replies.owner;
-    return replies[type];
+    let fallback = type;
+    if (type === "affection" && mood === "romantic") fallback = "romantic";
+    if (type === "provocation" && bauaaMentioned) fallback = roast ? "toxicOwner" : "owner";
+    else if (roast) fallback = "roast";
+
+    const options = replies[fallback];
+    const position = roast ? roastFallbackPositions.get(options) ?? 0 : 0;
+    const recentKeys = recentReplies.map(reply => chatWords(reply).join(" "));
+    const ranked = [...options.slice(position), ...options.slice(0, position)];
+    const reply = ranked.find(option => !recentKeys.includes(chatWords(option).join(" "))) ||
+        ranked.find(option => chatWords(option).join(" ") !== recentKeys.at(-1)) || ranked[0];
+    if (roast) roastFallbackPositions.set(options, (options.indexOf(reply) + 1) % options.length);
+    return reply;
 }
 
 /**
@@ -186,6 +210,7 @@ module.exports = {
     DISCORD_SAFE_LENGTH,
     SHORT_CHAT_TYPES,
     formatShortChatReply,
+    isRepeatedChatReply,
     splitMessage,
     tokenize,
     estimateTokens,

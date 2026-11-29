@@ -19,9 +19,11 @@ const TUTORIAL_PATTERN =
 const EMOTIONAL_PATTERN =
     /\b(?:sad|depress(?:ed|ion)?|anxious|lonely|crying|stressed|hopeless|worthless|breakup|udaas|dukhi|akela|pareshan)\b/i;
 const FOLLOWUP_PATTERN =
-    /\b(?:isko|usko|iska|uska|wahi|wohi|pichle|previous|earlier|above|same|continue|aage|expand|improve|update|modify|rewrite|simplify|shorten|shorter|longer|short karo|chhota|bada karo|second|third|point \d)\b|जारी रखो|ચાલુ રાખો/i;
+    /\b(?:isko|usko|iska|uska|wahi|wohi|pichle|previous|earlier|above|same|continue|aage|expand|improve|update|modify|rewrite|simplify|shorten|shorter|longer|short karo|chhota|bada karo|second|third|point \d|i meant|mera matlab|what about)\b|^(?:why|how so|kyu[nm]?)[.!?\s]*$|जारी रखो|ચાલુ રાખો/i;
 const GREETING_PATTERN =
-    /^(?:hi+|hello+|hey+|hii+|yo+|sup|namaste|namaskar|kem cho|gm|gn|good (?:morning|evening|night|afternoon)|how are you|what'?s up|wassup|kya haal|kaise ho|bhai kya haal)\b/i;
+    /^(?:hi+|hello+|hey+|yo+|sup|namaste|namaskar|kem cho|gm|gn|good (?:morning|evening|night|afternoon)|how are you|what'?s up|wassup|(?:bhai )?kya haal(?: hai| hain)?|kaise ho)(?: again)?(?:[ ,]+(?:bhai|yaar|zoya|there))?[.!?।\s\p{Extended_Pictographic}\uFE0F]*$/iu;
+const REACTION_PATTERN =
+    /^(?:nice(?: try)?|cool|no way|lmao|lol|haha+|wow|(?:th[ei]+k|sahi) hai|achha|accha|okay|ok|hmm+)[.!?।\s\p{Extended_Pictographic}\uFE0F]*$/iu;
 const AFFECTION_PATTERN =
     /^(?:i (?:love|miss|like) (?:you|u)\b|love (?:you|u)\b|miss (?:you|u)\b|you(?:'re| are) (?:so )?(?:cute|sweet)\b|tum(?:se)? (?:bahut |bohot )?(?:pyar|pyaar|cute|sweet)\b|मुझे तुमसे प्यार है|હું તને પ્રેમ કરું છું)/iu;
 const DISMISSAL_PATTERN =
@@ -46,10 +48,11 @@ function classifyMessage(text, { hasHistory = false } = {}) {
         if (AFFECTION_PATTERN.test(value)) return { type: "affection" };
         if (DIRECT_INSULT_PATTERN.test(value)) return { type: "provocation" };
     }
+    if (GREETING_PATTERN.test(value)) return { type: "greeting" };
     if (hasHistory && value.length <= 120 && FOLLOWUP_PATTERN.test(value)) return { type: "followup" };
-    if (words <= 6 && GREETING_PATTERN.test(value)) return { type: "greeting" };
-    if (BANTER_PATTERN.test(value)) return { type: "banter" };
+    if (REACTION_PATTERN.test(value)) return { type: "reaction" };
     if (value.endsWith("?") && value.length <= 100) return { type: "short_question" };
+    if (words <= 12 && BANTER_PATTERN.test(value)) return { type: "banter" };
 
     return { type: "general" };
 }
@@ -58,6 +61,7 @@ const OUTPUT_TOKENS_BY_TYPE = {
     greeting: 350,
     affection: 350,
     provocation: 350,
+    reaction: 550,
     short_question: 800,
     banter: 550,
     emotional: 1000,
@@ -124,13 +128,14 @@ function selectHistory(history, message, { type = "general", maxTokens = 3000 } 
 
     const lastIndex = exchanges.length - 1;
     const messageTokens = new Set(tokenize(message));
+    const followsUp = type === "followup" || FOLLOWUP_PATTERN.test(message);
 
     // Always keep the last two exchanges for coherence; older ones only if relevant.
     const relevant = exchanges
         .map((exchange, index) => ({ exchange, index }))
         .filter(({ exchange, index }) => {
             if (index >= exchanges.length - 2) return true;
-            if (type === "followup") return index >= exchanges.length - 6;
+            if (followsUp) return index >= exchanges.length - 6;
 
             return tokenize(`${exchange.user} ${exchange.assistant.slice(0, 400)}`)
                 .some(word => messageTokens.has(word));
