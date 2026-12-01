@@ -158,6 +158,8 @@ test("setup saves private destinations, repairs invalid IDs, and logs-status rep
 
 test("bulk deletion skips ignored authors and webhooks while logging the remaining messages", async () => {
     const { guild, addChannel } = createGuild();
+    let monitored = 0;
+    guild.client = { activityPresence: { monitored: () => { monitored++; } } };
     const channels = await setupLogging(guild);
     const source = addChannel("chat");
     const ignoredUser = newId();
@@ -179,10 +181,12 @@ test("bulk deletion skips ignored authors and webhooks while logging the remaini
     const summary = channels.all.sent[0].embeds[0].toJSON();
     assert.match(details.description, /`1` messages/);
     assert.match(summary.description, /`1` messages/);
+    assert.equal(monitored, 2);
 
     messages.sweep(message => message === visible);
     await bulkDelete.execute(messages, source);
     assert.equal(channels.messages.sent.length, 1);
+    assert.equal(monitored, 2);
     assert.equal(channels.all.sent.length, 1);
 });
 

@@ -97,6 +97,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
     const startingPlayers = new WeakMap();
     const startupTracks = new WeakSet();
     const endedTracks = new WeakSet();
+    const presencePlayback = new WeakMap();
     const shutdown = new AbortController();
     let hostedSearch;
     const manager = nodes.length ? new LavalinkManager({
@@ -533,6 +534,24 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         return track;
     }
 
+    function syncPlaybackPresence(player) {
+        const state = presencePlayback.get(player);
+        const track = state?.connected && !state.paused && state.track === player.queue.current &&
+            readyNodes.has(player.node) ? state.track : undefined;
+        client.activityPresence?.setMusic(player, track?.info?.title, track);
+    }
+
+    function clearPlaybackPresence(player) {
+        presencePlayback.delete(player);
+        syncPlaybackPresence(player);
+    }
+
+    function samePlayback(track, packetTrack) {
+        const id = track?.userData?.musicPlaybackId;
+        return id ? id === packetTrack?.userData?.musicPlaybackId :
+            Boolean(track?.encoded && track.encoded === packetTrack?.encoded);
+    }
+
     function playbackEvent(node, packet) {
         if (shutdown.signal.aborted) return;
         const player = playerFor(packet.guildId);
@@ -540,18 +559,32 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         const track = player.queue.current;
         if (packet.op === "playerUpdate") {
             const start = player.getData("audioStart");
-            if (!start || start.track !== track || start.confirmed || !packet.state.connected || packet.state.position <= 0) return;
-            start.confirmed = true;
-            startupTracks.delete(track);
-            startingPlayers.get(player)?.(true);
-            log("INFO", "Music", `Playback advancing (${track.info.sourceName}, ${packet.state.position} ms)`);
-            void sync(player, true).catch(error => warn("playback confirmation", error));
+            if (start && start.track === track && !start.confirmed && packet.state.connected && packet.state.position > 0) {
+                start.confirmed = true;
+                if (!start.presenceEnded) {
+                    presencePlayback.set(player, { track, paused: player.paused, connected: true });
+                }
+                startupTracks.delete(track);
+                startingPlayers.get(player)?.(true);
+                log("INFO", "Music", `Playback advancing (${track.info.sourceName}, ${packet.state.position} ms)`);
+                void sync(player, true).catch(error => warn("playback confirmation", error));
+            }
+            const presence = presencePlayback.get(player);
+            if (presence) presence.connected = packet.state.connected;
+            syncPlaybackPresence(player);
             return;
         }
-        if (packet.op !== "event" || !track) return;
+        if (packet.op !== "event") return;
+        if (["TrackEndEvent", "TrackExceptionEvent", "TrackStuckEvent"].includes(packet.type)) {
+            if (samePlayback(presencePlayback.get(player)?.track, packet.track)) clearPlaybackPresence(player);
+            const start = player.getData("audioStart");
+            if (samePlayback(start?.track, packet.track)) start.presenceEnded = true;
+        }
+        if (!track) return;
         const id = track.userData?.musicPlaybackId;
         if (id && packet.track?.userData?.musicPlaybackId !== id) return;
         if (packet.type === "TrackStartEvent") {
+            clearPlaybackPresence(player);
             if (startingPlayers.has(player)) startupTracks.add(track);
             endedTracks.delete(track);
             player.deleteData("audioTransition");
@@ -871,11 +904,16 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
     }
 
     client.on("raw", packet => { void raw(packet).catch(error => warn("voice packet", error)); });
-    client.on("guildDelete", guild => panels.delete(guild.id));
+    client.on("guildDelete", guild => {
+        panels.delete(guild.id);
+        const player = playerFor(guild.id);
+        if (player) clearPlaybackPresence(player);
+    });
     client.on("voiceStateUpdate", (oldState, newState) => {
         if (oldState.channelId === newState.channelId) return;
         const player = playerFor(newState.guild.id);
         if (!player || ![oldState.channelId, newState.channelId].includes(player.voiceChannelId)) return;
+        if (newState.id === client.user?.id && !newState.channelId) clearPlaybackPresence(player);
         void data.settings(player.guildId).then(settings => scheduleIdle(player, settings)).catch(error => warn("voice idle timer", error));
     });
 
@@ -898,6 +936,10 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                 for (const player of manager.players.values()) {
                     if (player.node === node) void serial(controls, player.guildId, () => restorePlayer(player))
                         .catch(error => warn("restore player after reconnect", error));
+                }
+            } else if (session.resumed) {
+                for (const player of manager.players.values()) {
+                    if (player.node === node) syncPlaybackPresence(player);
                 }
             }
         }
@@ -931,11 +973,20 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
                 player.connected = state.state.connected;
                 player.lastPosition = state.state.position;
                 player.lastPositionChange = Date.now();
+                const track = player.queue.current;
+                if (samePlayback(track, state.track)) {
+                    presencePlayback.set(player, { track, paused: state.paused, connected: state.state.connected });
+                    syncPlaybackPresence(player);
+                }
             }
         });
         manager.nodeManager.on("disconnect", (node, { code, reason }) => {
             sessions.delete(node);
-            if (readyNodes.delete(node) && !shutdown.signal.aborted && !["Node-Destroy", "Node-Disconnect"].includes(reason)) {
+            const wasReady = readyNodes.delete(node);
+            for (const player of manager.players.values()) {
+                if (player.node === node) clearPlaybackPresence(player);
+            }
+            if (wasReady && !shutdown.signal.aborted && !["Node-Destroy", "Node-Disconnect"].includes(reason)) {
                 log("WARNING", "Audio Node", `${node.id} disconnected (${code})`);
             }
         });
@@ -955,7 +1006,18 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
             void player.seek(Math.min(segment[1], active.track.info.duration - 1))
                 .catch(error => warn("SponsorBlock seek", error)).finally(() => { active.seeking = false; });
         });
+        function setPlaybackPaused(player, paused) {
+            const state = presencePlayback.get(player);
+            if (state) {
+                state.paused = paused;
+                syncPlaybackPresence(player);
+            }
+        }
+        manager.on("playerPaused", player => setPlaybackPaused(player, true));
+        manager.on("playerResumed", player => setPlaybackPaused(player, false));
+        manager.on("playerSocketClosed", player => clearPlaybackPresence(player));
         manager.on("queueEnd", player => {
+            clearPlaybackPresence(player);
             player.deleteData("audioTransition");
             player.deleteData("audioStart");
             startingPlayers.get(player)?.(false);
@@ -967,6 +1029,7 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         });
         manager.on("playerMove", player => { void sync(player, false).catch(error => warn("voice move", error)); });
         manager.on("playerDestroy", player => {
+            clearPlaybackPresence(player);
             startingPlayers.get(player)?.(false);
             clearTimeout(player.getData("idle"));
             if (!playerFor(player.guildId)) activeVoice.delete(player.guildId);

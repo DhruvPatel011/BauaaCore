@@ -125,6 +125,7 @@ async function sendConfiguredLog(guild, key, payload) {
     const channel = await getLogChannel(guild, key);
     if (!channel) return false;
     await channel.send(payload);
+    guild.client?.activityPresence?.monitored();
     return true;
 }
 

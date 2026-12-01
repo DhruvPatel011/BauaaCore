@@ -58,6 +58,7 @@ function cancelActiveRequest(guildId, userId) {
     if (!request) return false;
     activeRequests.delete(key);
     request.controller.abort();
+    request.endPresence?.();
     usage.releaseSlot(request);
     return true;
 }
@@ -195,6 +196,7 @@ async function processAIMessage({
 
     try {
         if (superseded()) return;
+        request.endPresence = message.client?.activityPresence?.startAI();
 
         const settings = getRuntimeSettings();
         const guildId = message.guild.id;
@@ -375,6 +377,7 @@ async function processAIMessage({
     } finally {
         if (typingInterval) clearInterval(typingInterval);
 
+        request.endPresence?.();
         usage.releaseSlot(request);
 
         if (isCurrentRequest(requestKey, request)) {

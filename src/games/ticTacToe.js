@@ -4,7 +4,7 @@ const {
     REPLAY_BUTTON, RESULT_COLOR, button, gameCard, openGame, replayRow, replyPrivately, row,
 } = require("./session");
 
-const THEME = { title: "❎ Tic-Tac-Toe", color: 0x769DFF };
+const THEME = { name: "Tic-Tac-Toe", emoji: "❎", color: 0x769DFF };
 const MARKS = ["X", "O"];
 const MARK_STYLES = { X: ButtonStyle.Danger, O: ButtonStyle.Primary };
 const WIN_LINES = [
@@ -73,7 +73,7 @@ function playTicTacToe(interaction, opponent) {
         lastMove = -1;
         result = null;
         turn = crypto.randomInt(players.length);
-        return { message: showTurn() };
+        return { message: showTurn(), active: true };
     }
 
     function answerChallenge(click) {
@@ -87,13 +87,14 @@ function playTicTacToe(interaction, opponent) {
         if (click.customId !== "accept") return "Accept the challenge to start.";
         accepted = true;
         turn = crypto.randomInt(players.length);
-        return { message: showTurn() };
+        return { message: showTurn(), active: true };
     }
 
     return openGame(interaction, {
         theme: THEME,
         players,
         privateGame: false,
+        active: false,
         initial: gameCard(THEME, `<@${challenger.id}> challenged <@${opponent.id}>.`, {
             rows: [row(
                 button("accept", "Accept", ButtonStyle.Success),
@@ -109,7 +110,7 @@ function playTicTacToe(interaction, opponent) {
                 const winner = players.findIndex(player => player !== click.user.id);
                 wins[winner] += 1;
                 result = { outcome: "win", headline: `### <@${players[winner]}> wins\n<@${click.user.id}> forfeited.` };
-                return { message: showResult() };
+                return { message: showResult(), active: false };
             }
 
             const match = /^cell:([0-8])$/.exec(click.customId);
@@ -128,6 +129,7 @@ function playTicTacToe(interaction, opponent) {
                 return {
                     frame: render("### Three in a row!", { locked: true, color: RESULT_COLOR.win }),
                     revealAfter: 520,
+                    active: false,
                     message: showResult(),
                 };
             }
@@ -136,6 +138,7 @@ function playTicTacToe(interaction, opponent) {
                 return {
                     frame: render("### Board full", { locked: true, color: RESULT_COLOR.draw }),
                     revealAfter: 520,
+                    active: false,
                     message: showResult(),
                 };
             }

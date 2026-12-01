@@ -641,6 +641,13 @@ test("music controls update one public panel without routine replies and preserv
     t.after(() => { for (const ws of socket.clients) ws.terminate(); socket.close(); server.close(); });
     const client = new EventEmitter();
     client.user = { id: botId, username: "BauaaCore" };
+    const playbackPresence = new Map();
+    client.activityPresence = {
+        setMusic(player, title) {
+            if (title) playbackPresence.set(player, title);
+            else playbackPresence.delete(player);
+        },
+    };
     const member = { id: userId, user: { id: userId, bot: false }, roles: { cache: new Collection() } };
     const permissions = new PermissionsBitField(PermissionsBitField.All);
     const voice = { id: voiceId, type: ChannelType.GuildVoice, permissionsFor: () => permissions, joinable: true,
@@ -692,9 +699,11 @@ test("music controls update one public panel without routine replies and preserv
     await waitFor(() => sent.length === 1);
     assert.equal(play.deleted, undefined);
     assert.equal(cards.length, 0);
+    assert.equal(playbackPresence.size, 0);
     allowProgress = true;
     progress();
     await starting;
+    assert.deepEqual([...playbackPresence.values()], ["First song"]);
     assert.equal(play.deleted, true);
     assert.equal(play.output, undefined);
     assert.deepEqual(voiceUpdates, [{ token: "test-voice-token", endpoint: "discord.voice.test:443", sessionId: "voice-session", channelId: voiceId }]);
@@ -725,11 +734,13 @@ test("music controls update one public panel without routine replies and preserv
     await music.component(pause);
     assert.equal(pause.output, undefined);
     assert.equal(paused, true);
+    assert.equal(playbackPresence.size, 0);
     await waitFor(() => cards[0].payload.embeds[0].toJSON().title === "Paused");
     const resume = interaction({});
     await music.commands.find(item => item.data.name === "resume").execute(resume);
     assert.equal(resume.deleted, true);
     assert.equal(paused, false);
+    assert.deepEqual([...playbackPresence.values()], ["First song"]);
     const queue = button("Queue");
     await music.component(queue);
     assert.match(queue.output.embeds[0].toJSON().description, /Second song/);
@@ -744,8 +755,10 @@ test("music controls update one public panel without routine replies and preserv
     assert.equal(skip.output, undefined);
     await waitFor(() => sent.length === 2);
     assert.deepEqual(sent, ["First song", "Second song"]);
-    end();
+    await waitFor(() => playbackPresence.get(music.playerFor(guildId)) === "Second song");
+    await music.component(button("Stop"));
     await waitFor(() => !music.playerFor(guildId)?.queue.current);
+    assert.equal(playbackPresence.size, 0);
     const leave = button("Leave");
     await music.component(leave);
     assert.equal(leave.output, undefined);
@@ -792,11 +805,14 @@ test("music controls update one public panel without routine replies and preserv
     assert.equal(music.playerFor(guildId), originalPlayer);
     assert.equal(originalPlayer.connected, true);
     assert.equal(originalPlayer.playing, true);
+    assert.equal(playbackPresence.get(originalPlayer), "Second song");
 
     session = "new-session";
     current = null;
     connection.terminate();
     await waitFor(() => music.playerFor(guildId) !== originalPlayer && current?.info.identifier === "soundcloud-second");
+    await waitFor(() => playbackPresence.get(music.playerFor(guildId)) === "Second song");
+    assert.equal(playbackPresence.has(originalPlayer), false);
     assert.equal(resumeHeaders[2], "lavalink-session");
 
     end();
@@ -805,6 +821,7 @@ test("music controls update one public panel without routine replies and preserv
     await music.commands.find(item => item.data.name === "play").execute(broken);
     assert.match(broken.output?.content || "", /could not start audio|No playable match/);
     assert.equal(music.playerFor(guildId).queue.current, null);
+    assert.equal(playbackPresence.size, 0);
     failYouTube = false;
     const recovered = interaction({ query: tracks[0].info.uri });
     await music.commands.find(item => item.data.name === "play").execute(recovered);

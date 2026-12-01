@@ -4,8 +4,8 @@ const {
     CLOSE_BUTTON, REPLAY_BUTTON, RESULT_COLOR, button, gameCard, openGame, replayRow, row,
 } = require("./session");
 
-const RPS_THEME = { title: "✊ Rock Paper Scissors", color: 0xA883FF };
-const GUESS_THEME = { title: "🎯 Number Guess", color: 0x2BC6BA };
+const RPS_THEME = { name: "Rock Paper Scissors", emoji: "✊", color: 0xA883FF };
+const GUESS_THEME = { name: "Number Guess", emoji: "🎯", color: 0x2BC6BA };
 const HANDS = [
     { id: "rock", label: "Rock", emoji: "✊", beats: "scissors" },
     { id: "paper", label: "Paper", emoji: "✋", beats: "rock" },
@@ -43,7 +43,7 @@ function playRps(interaction) {
             if (click.customId === REPLAY_BUTTON) {
                 if (!revealed) return "Finish this round first.";
                 revealed = false;
-                return { message: ready() };
+                return { message: ready(), active: true };
             }
             if (revealed) return "Select Play again to start another round.";
 
@@ -62,6 +62,7 @@ function playRps(interaction) {
             return {
                 frame,
                 revealAfter: 560,
+                active: false,
                 message: gameCard(RPS_THEME, `### ${headline}\n**You** · ${hand.emoji} ${hand.label}\n**BauaaCore** · ${bot.emoji} ${bot.label}`, {
                     rows: [replayRow()],
                     footer: footer(),
@@ -119,7 +120,7 @@ function playGuess(interaction) {
                 low = 1;
                 high = MAX_NUMBER;
                 revealed = false;
-                return { message: ready() };
+                return { message: ready(), active: true };
             }
             if (revealed) return "Select Play again to guess a new number.";
 
@@ -147,7 +148,7 @@ function playGuess(interaction) {
                     lastGuess: guess,
                 });
             }
-            return { frame, revealAfter: 400, message };
+            return { frame, revealAfter: 400, message, active: !revealed };
         },
     });
 }

@@ -31,7 +31,14 @@ function mockGame(subcommand, opponent = { id: OPPONENT, bot: false }) {
     let deferred;
     let reply;
     const frames = [];
+    const activities = new Map();
     const interaction = {
+        client: { activityPresence: {
+            setGame(session, name) {
+                if (name) activities.set(session, name);
+                else activities.delete(session);
+            },
+        } },
         user: { id: PLAYER },
         inGuild: () => true,
         options: { getSubcommand: () => subcommand, getUser: () => opponent },
@@ -52,6 +59,7 @@ function mockGame(subcommand, opponent = { id: OPPONENT, bot: false }) {
         start: () => game.execute(interaction),
         collector,
         frames,
+        get activity() { return activities.get(collector); },
         get options() { return collectorOptions; },
         get board() { return board; },
         get text() { return cardText(board); },
@@ -160,12 +168,14 @@ test("Tic-Tac-Toe animates moves, highlights the winning line, and needs two vot
     });
     const round = mockGame("tictactoe");
     await round.start();
+    assert.equal(round.activity, undefined);
     assert.deepEqual(round.deferred, {});
     assert.deepEqual(round.board.allowedMentions.users, [OPPONENT]);
     assert.equal((await round.click(OTHER_MEMBER, "accept")).flags, MessageFlags.Ephemeral);
     assert.match((await round.click(PLAYER, "accept")).content, /invited player/);
 
     await round.click(OPPONENT, "accept");
+    assert.equal(round.activity, "Tic-Tac-Toe");
     const openingSquares = round.buttons.filter(button => button.custom_id.startsWith("cell:"));
     assert.deepEqual(openingSquares.map(square => square.label), Array(9).fill("·"));
     assert.deepEqual(round.board.allowedMentions.parse, []);
@@ -180,6 +190,7 @@ test("Tic-Tac-Toe animates moves, highlights the winning line, and needs two vot
     await round.click(OPPONENT, "cell:4");
     await round.click(PLAYER, "cell:2");
 
+    assert.equal(round.activity, undefined);
     assert.match(round.frames.at(-1), /Three in a row/);
     assert.match(round.text, /wins as \*\*X\*\*/);
     assert.ok(round.buttons.filter(button => button.custom_id.startsWith("cell:")).every(button => button.disabled));
@@ -187,10 +198,12 @@ test("Tic-Tac-Toe animates moves, highlights the winning line, and needs two vot
     assert.deepEqual(winning.map(button => button.custom_id), ["cell:0", "cell:1", "cell:2"]);
 
     await round.click(PLAYER, "game:again");
+    assert.equal(round.activity, undefined);
     assert.match(round.text, /accept the rematch/);
     assert.equal(round.buttons.find(button => button.custom_id === "game:again").label, "Accept rematch");
     assert.match((await round.click(PLAYER, "game:again")).content, /Your vote is in/);
     await round.click(OPPONENT, "game:again");
+    assert.equal(round.activity, "Tic-Tac-Toe");
     assert.match(round.text, /O to move/);
     assert.match(round.text, /X leads the session/);
     assert.ok(round.buttons.every(button => !button.disabled));
@@ -210,6 +223,7 @@ test("Tic-Tac-Toe serializes moves and removes controls at timeout", async t => 
     await round.click(PLAYER, "cell:0", () => pendingUpdate);
     assert.match((await round.click(OPPONENT, "cell:2")).content, /board is updating/);
     round.collector.stop("idle");
+    assert.equal(round.activity, undefined);
     finishUpdate();
     await timers.setImmediate();
     assert.match(round.text, /timed out/);

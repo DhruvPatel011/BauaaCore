@@ -6,6 +6,8 @@ const { terminal, usesRenderLogs } = require("./utils/terminal");
 const { bridgeConsole, log, safeText } = require("./utils/runtimeLog");
 const { getInstanceRole, handlesCommand } = require("./utils/instanceRole");
 const { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailable } = require("./utils/interactions");
+const { createPresence } = require("./utils/presence");
+const { createMusicPresenceRelay } = require("./utils/musicPresenceRelay");
 
 const {
     Client,
@@ -50,6 +52,7 @@ const { installMusic } = require("./music/commands");
 // Database and utilities
 const {
     connectDatabase,
+    getDatabase,
     closeDatabase,
 } = require("./config/database");
 
@@ -118,6 +121,16 @@ limitInteractionCallbacks(client.rest);
 client.commands = new Collection();
 const handlesMusic = handlesCommand(instanceRole, true);
 const handlesGeneral = handlesCommand(instanceRole, false);
+const musicPresenceRelay = instanceRole === "all" ? null : createMusicPresenceRelay({
+    publish: handlesMusic,
+    onTitle: title => client.activityPresence.setMusic(musicPresenceRelay, title),
+    onError: error => logError("Presence", "Music activity sync failed", error),
+});
+client.activityPresence = createPresence(client, {
+    write: handlesGeneral,
+    onMusicChange: handlesGeneral ? undefined : musicPresenceRelay.setTitle,
+    onError: error => logError("Presence", "Discord update failed", error),
+});
 const music = installMusic(client, { enabled: handlesMusic, onNodeReady });
 const musicCommandNames = new Set(music.commands.map(command => command.data.name));
 const lavalinkMode = !handlesMusic ? "Disabled for this role" :
@@ -397,6 +410,7 @@ function startAudio() {
 client.once("clientReady", async () => {
     if (isShuttingDown) return;
     terminal.stage("discord", "ready", "Gateway identified");
+    musicPresenceRelay?.start(getDatabase().collection("bot_music_presence"), client.user.id);
     startAudio();
     if (!handlesGeneral) return;
     try {
@@ -477,6 +491,7 @@ module.exports.setLocalLavalinkCleanup = cleanup => { closeLocalLavalink = clean
 async function shutdown(reason, exitCode = 0) {
     if (isShuttingDown) return;
     isShuttingDown = true;
+    client.activityPresence.close();
     clearTimeout(audioTimer);
     terminal.beginShutdown(renderLogs ? `${reason} · closing connections` : `Closing services (${reason})`);
 
@@ -489,7 +504,10 @@ async function shutdown(reason, exitCode = 0) {
         cleanupFailed = true;
         logError(component, "Shutdown failed", error);
     };
-    await Promise.resolve().then(() => music.close()).catch(error => onCleanupError("Audio Node", error));
+    await Promise.all([
+        Promise.resolve().then(() => music.close()).catch(error => onCleanupError("Audio Node", error)),
+        musicPresenceRelay?.close(),
+    ]);
     await Promise.all([
         new Promise(resolve => server.close(resolve)),
         client.destroy().catch(error => onCleanupError("Discord Gateway", error)),

@@ -399,6 +399,12 @@ Render’s Logs page shows status, service and details columns for startup, runt
 
 Point your external uptime monitor at `/ready` to get a failure status when Discord is disconnected or MongoDB is unavailable. `/health` reports HTTP process liveness.
 
+### Discord presence
+
+BauaaCore shows one activity at a time. Confirmed music playback takes priority, followed by active AI requests, active game rounds, and recent server logs. When several tracks or games are active, the most recently started or resumed one is shown. Pausing or ending playback clears that track from presence. A successful server log makes monitoring eligible for 15 seconds. The idle activity is **Watching /help**.
+
+In the split Render and local music setup, the `general` process updates Discord. The `music` process shares current playback through the same MongoDB database. Playback reports expire automatically if the music process stops unexpectedly.
+
 ### Run the tests
 
 ```bash

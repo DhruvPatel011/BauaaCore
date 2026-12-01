@@ -29,7 +29,7 @@ const AFFECTION_PATTERN =
 const DISMISSAL_PATTERN =
     /^(?:fuck off|stfu|shut up|go away|leave me alone|stop (?:talking|replying)|chup (?:ho |kar )?jao?|चुप हो जाओ|ચુપ થઈ જા)[.!।\s]*$/iu;
 const DIRECT_INSULT_PATTERN =
-    /^(?:fuck (?:you|u)\b|(?:bauaa|zoya|you(?:'re)?|tu|tum)\s+(?:(?:is|are|a|an|ek|bilkul)\s+)*(?:chutiy[ae]|idiot|stupid|useless|dumb|trash|bekaa?r)\b)/iu;
+    /^(?:fuck (?:you|u)\b|(?:bauaa|zoya|you(?:'re)?|tu|tum)\s+(?:(?:is|are|a|an|ek|bilkul)\s+)*(?:chutiy[ae]|idiot|stupid|useless|dumb|trash|bekaa?r)\b|(?:tu|tum)\s+mc\s+(?:hai|hain|ho)\b)/iu;
 const BANTER_PATTERN =
     /\b(?:roast|lol|lmao|haha+|joke|mazak|noob|stupid|dumb|useless|idiot|trash|bekar|pagal|gadha)\b|😂|🤣/i;
 

@@ -36,7 +36,7 @@ function replayRow(label = "Play again") {
 function gameCard(theme, body, { rows = [], footer, color = theme.color, ping } = {}) {
     const card = new ContainerBuilder()
         .setAccentColor(color)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${theme.title}`))
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${theme.emoji} ${theme.name}`))
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
     if (rows.length) {
         card
@@ -54,7 +54,7 @@ function replyPrivately(interaction, content) {
     return interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
 }
 
-async function openGame(interaction, { theme, players, initial, move, privateGame = true }) {
+async function openGame(interaction, { theme, players, initial, move, privateGame = true, active = true }) {
     await interaction.deferReply(privateGame ? { flags: MessageFlags.Ephemeral } : {});
     const message = await interaction.editReply({ flags: MessageFlags.IsComponentsV2, ...initial });
     const collector = message.createMessageComponentCollector({
@@ -67,6 +67,8 @@ async function openGame(interaction, { theme, players, initial, move, privateGam
             return false;
         },
     });
+    const presence = interaction.client?.activityPresence;
+    if (active) presence?.setGame(collector, theme.name);
     let pending;
     let closed = false;
 
@@ -98,6 +100,9 @@ async function openGame(interaction, { theme, players, initial, move, privateGam
                 await timers.setTimeout(result.revealAfter);
                 if (!collector.ended) await interaction.editReply(result.message);
             }
+            if (!collector.ended && result.active !== undefined) {
+                presence?.setGame(collector, result.active ? theme.name : undefined);
+            }
             if (result.close) {
                 closed = true;
                 collector.stop("closed");
@@ -109,6 +114,7 @@ async function openGame(interaction, { theme, players, initial, move, privateGam
     }
 
     collector.on("end", async (_, reason) => {
+        presence?.setGame(collector);
         if (!["idle", "time", "moveError"].includes(reason)) return;
 
         await pending;

@@ -1269,6 +1269,15 @@ test("handler: duplicate event delivery produces a single response", async () =>
 
 test("handler: a newer message from the same user cancels the older reply before posting", async () => {
     await setupGuild();
+    const live = new Set();
+    let started = 0;
+    const presence = {
+        startAI() {
+            const id = ++started;
+            live.add(id);
+            return () => live.delete(id);
+        },
+    };
     let call = 0;
     mockCreate(async (body, { signal }) => {
         call += 1;
@@ -1282,8 +1291,10 @@ test("handler: a newer message from the same user cancels the older reply before
 
     const first = makeMessage({ content: "first question please" });
     const second = makeMessage({ content: "second question please" });
+    first.client.activityPresence = second.client.activityPresence = presence;
     await messageCreate.execute(first);
     await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual([...live], [1]);
     await messageCreate.execute(second);
     await waitIdle();
 
@@ -1291,6 +1302,8 @@ test("handler: a newer message from the same user cancels the older reply before
     assert.deepEqual(first.sent, []);
     assert.equal(second.replyObj.content, "second answer");
     assert.equal(limiter.getActiveSlots(), 0);
+    assert.equal(started, 2);
+    assert.equal(live.size, 0);
 });
 
 test("handler: different users are served concurrently and never share history", async () => {
