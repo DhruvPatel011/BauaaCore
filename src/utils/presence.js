@@ -1,4 +1,4 @@
-const { ActivityType, Events } = require("discord.js");
+const { ActivityType, Events, Status } = require("discord.js");
 const { sanitizeSingleLine } = require("../ai/contentFilters");
 
 // Discord allows five game status updates per 20 seconds on a gateway connection.
@@ -9,12 +9,16 @@ const DEFAULT = { type: ActivityType.Watching, name: "/help" };
 const MONITORING = { type: ActivityType.Watching, name: "Server Activity" };
 const AI = { type: ActivityType.Playing, name: "AI Assistant" };
 
+function initialPresence() {
+    return { status: "online", activities: [{ ...DEFAULT }] };
+}
+
 function latest(map) {
     return [...map.values()].at(-1);
 }
 
 function createPresence(client, {
-    write = true, onMusicChange, onError, now = () => performance.now(),
+    write = true, onMusicChange, onDebug, onError, now = () => performance.now(),
 } = {}) {
     const music = new Map();
     const games = new Map();
@@ -58,14 +62,17 @@ function createPresence(client, {
             if (!shard.ready || shard.next > time || matches(shard, activity)) continue;
             shard.next = time + UPDATE_INTERVAL;
             try {
-                client.user.setPresence({ activities: [{ ...activity }], shardId });
-                shard.sent = activity;
-                shard.failures = 0;
+                client.user.setPresence({ status: "online", activities: [{ ...activity }], shardId });
             } catch (error) {
                 shard.failures++;
-                shard.next = time + Math.min(60_000, 5_000 * 2 ** (shard.failures - 1));
-                onError?.(error);
+                const retry = Math.min(60_000, 5_000 * 2 ** (shard.failures - 1));
+                shard.next = time + retry;
+                onError?.(error, shardId, retry);
+                continue;
             }
+            shard.sent = activity;
+            shard.failures = 0;
+            onDebug?.(`setPresence returned for Discord shard ${shardId} · ${ActivityType[activity.type]} ${activity.name}`);
         }
         schedule();
     }
@@ -76,15 +83,25 @@ function createPresence(client, {
         shard.ready = true;
         shard.sent = null;
         shards.set(id, shard);
+        onDebug?.(`Discord shard ${id} ready for presence updates`);
         schedule();
     }
 
     function shardOffline(id) {
         const shard = shards.get(id);
-        if (shard) shard.ready = false;
+        if (!shard?.ready) return;
+        shard.ready = false;
+        onDebug?.(`Discord shard ${id} paused presence updates`);
+    }
+
+    function syncReadyShards() {
+        for (const [id, shard] of client.ws.shards) {
+            if (shard.status === Status.Ready && !shards.get(id)?.ready) shardReady(id);
+        }
     }
 
     const listeners = [
+        [Events.ClientReady, syncReadyShards],
         [Events.ShardReady, shardReady],
         [Events.ShardResume, shardReady],
         [Events.ShardReconnecting, shardOffline],
@@ -92,7 +109,7 @@ function createPresence(client, {
     ];
     if (write) {
         for (const [event, handler] of listeners) client.on(event, handler);
-        if (client.isReady()) for (const id of client.ws.shards.keys()) shardReady(id);
+        if (client.isReady()) syncReadyShards();
     }
 
     return {
@@ -106,7 +123,10 @@ function createPresence(client, {
             music.delete(key);
             if (name) music.set(key, { track, activity: { type: ActivityType.Listening, name } });
             const after = latest(music)?.activity.name;
-            if (before !== after) onMusicChange?.(after);
+            if (before !== after) {
+                onDebug?.(after ? `Music activity selected · ${after}` : "Music activity cleared");
+                onMusicChange?.(after);
+            }
             schedule();
         },
         startAI() {
@@ -141,4 +161,4 @@ function createPresence(client, {
     };
 }
 
-module.exports = { createPresence };
+module.exports = { createPresence, initialPresence };

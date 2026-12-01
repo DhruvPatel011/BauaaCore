@@ -6,7 +6,7 @@ const { terminal, usesRenderLogs } = require("./utils/terminal");
 const { bridgeConsole, log, safeText } = require("./utils/runtimeLog");
 const { getInstanceRole, handlesCommand } = require("./utils/instanceRole");
 const { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailable } = require("./utils/interactions");
-const { createPresence } = require("./utils/presence");
+const { createPresence, initialPresence } = require("./utils/presence");
 const { createMusicPresenceRelay } = require("./utils/musicPresenceRelay");
 
 const {
@@ -98,6 +98,8 @@ const messageCreateEvent = require("./events/messageCreate");
 // 🤖 DISCORD CLIENT
 // ========================================
 
+const handlesMusic = handlesCommand(instanceRole, true);
+const handlesGeneral = handlesCommand(instanceRole, false);
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -111,6 +113,7 @@ const client = new Client({
     partials: [
         Partials.Message,
     ],
+    presence: handlesGeneral ? initialPresence() : {},
 });
 limitInteractionCallbacks(client.rest);
 
@@ -119,17 +122,18 @@ limitInteractionCallbacks(client.rest);
 // ========================================
 
 client.commands = new Collection();
-const handlesMusic = handlesCommand(instanceRole, true);
-const handlesGeneral = handlesCommand(instanceRole, false);
+const debugPresence = message => log("DEBUG", "Presence", message);
 const musicPresenceRelay = instanceRole === "all" ? null : createMusicPresenceRelay({
     publish: handlesMusic,
     onTitle: title => client.activityPresence.setMusic(musicPresenceRelay, title),
+    onDebug: debugPresence,
     onError: error => logError("Presence", "Music activity sync failed", error),
 });
 client.activityPresence = createPresence(client, {
     write: handlesGeneral,
     onMusicChange: handlesGeneral ? undefined : musicPresenceRelay.setTitle,
-    onError: error => logError("Presence", "Discord update failed", error),
+    onDebug: debugPresence,
+    onError: (error, shardId, retry) => logError("Presence", `setPresence failed on shard ${shardId} · retry in ${retry} ms`, error),
 });
 const music = installMusic(client, { enabled: handlesMusic, onNodeReady });
 const musicCommandNames = new Set(music.commands.map(command => command.data.name));
@@ -410,6 +414,7 @@ function startAudio() {
 client.once("clientReady", async () => {
     if (isShuttingDown) return;
     terminal.stage("discord", "ready", "Gateway identified");
+    debugPresence(`Discord client ready · role ${instanceRole} · ${handlesGeneral ? "writes Gateway presence" : "relays music activity"}`);
     musicPresenceRelay?.start(getDatabase().collection("bot_music_presence"), client.user.id);
     startAudio();
     if (!handlesGeneral) return;

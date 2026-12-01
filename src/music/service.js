@@ -1015,7 +1015,13 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
         }
         manager.on("playerPaused", player => setPlaybackPaused(player, true));
         manager.on("playerResumed", player => setPlaybackPaused(player, false));
-        manager.on("playerSocketClosed", player => clearPlaybackPresence(player));
+        manager.on("playerSocketClosed", player => {
+            const state = presencePlayback.get(player);
+            if (!state) return;
+            // Discord voice can reconnect while Lavalink keeps the same track.
+            state.connected = false;
+            syncPlaybackPresence(player);
+        });
         manager.on("queueEnd", player => {
             clearPlaybackPresence(player);
             player.deleteData("audioTransition");

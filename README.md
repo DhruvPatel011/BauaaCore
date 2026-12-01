@@ -405,6 +405,8 @@ BauaaCore shows one activity at a time. Confirmed music playback takes priority,
 
 In the split Render and local music setup, the `general` process updates Discord. The `music` process shares current playback through the same MongoDB database. Playback reports expire automatically if the music process stops unexpectedly.
 
+Check BauaaCore's profile or the server member list for its activity. The voice participant row shows voice state. For presence diagnostics, set `BAUAA_VERBOSE=1` on both processes and look for the `Presence` logs. A playing track should be selected and published on the music worker, then received and passed to `setPresence` on Render. On Windows, debug logs are also recorded in `music-node/logs/application.ndjson` by default. A successful `setPresence` log records the local call returning. Discord's Gateway publishes the resulting activity separately.
+
 ### Run the tests
 
 ```bash

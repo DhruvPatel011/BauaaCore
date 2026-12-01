@@ -2,14 +2,15 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { setImmediate } = require("node:timers/promises");
 const test = require("node:test");
-const { ActivityType, Events } = require("discord.js");
-const { createPresence } = require("../src/utils/presence");
+const { ActivityType, Events, Status } = require("discord.js");
+const { createPresence, initialPresence } = require("../src/utils/presence");
 const { createMusicPresenceRelay } = require("../src/utils/musicPresenceRelay");
 const { createFakeDb } = require("./fakeDb");
 
 function fixture(t, send) {
     const client = new EventEmitter();
     const updates = [];
+    const debug = [];
     const errors = [];
     client.isReady = () => false;
     client.user = {
@@ -19,14 +20,35 @@ function fixture(t, send) {
         },
     };
     t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    const presence = createPresence(client, { now: Date.now, onError: error => errors.push(error) });
+    const presence = createPresence(client, {
+        now: Date.now,
+        onDebug: message => debug.push(message),
+        onError: error => errors.push(error),
+    });
     t.after(() => presence.close());
     return {
-        client, presence, updates, errors,
+        client, presence, updates, errors, debug,
         current: () => updates.at(-1)?.activities[0],
         tick: time => t.mock.timers.tick(time),
     };
 }
+
+test("the writer identifies with the idle activity and discovers ready shards at client startup", t => {
+    const { client, updates, debug, tick } = fixture(t);
+    client.ws = { shards: new Map([
+        [0, { status: Status.Ready }],
+        [1, { status: Status.Connecting }],
+    ]) };
+    client.emit(Events.ClientReady, client);
+    tick(100);
+    const idle = { status: "online", activities: [{ type: ActivityType.Watching, name: "/help" }] };
+    assert.deepEqual(initialPresence(), idle);
+    assert.deepEqual(updates, [{ ...idle, shardId: 0, time: Date.now() }]);
+    assert.ok(debug.includes("setPresence returned for Discord shard 0 · Watching /help"));
+    client.emit(Events.ShardReady, 1);
+    tick(100);
+    assert.deepEqual(updates.at(-1), { ...idle, shardId: 1, time: Date.now() });
+});
 
 test("presence selects live activity by priority and falls back as it ends", t => {
     const { client, presence, current, tick } = fixture(t);
@@ -135,11 +157,14 @@ test("the split music worker relays changes, renews live playback and expires st
     };
     const db = createFakeDb();
     const collection = db.collection("bot_music_presence");
-    const musicWorker = createMusicPresenceRelay({ publish: true });
+    const published = [];
+    const received = [];
+    const musicWorker = createMusicPresenceRelay({ publish: true, onDebug: message => published.push(message) });
     const titles = [];
     const errors = [];
     const generalWorker = createMusicPresenceRelay({
-        publish: false, onTitle: title => titles.push(title), onError: error => errors.push(error),
+        publish: false, onTitle: title => titles.push(title),
+        onDebug: message => received.push(message), onError: error => errors.push(error),
     });
     const publisher = createPresence(new EventEmitter(), { write: false, onMusicChange: musicWorker.setTitle });
     t.after(async () => {
@@ -156,8 +181,11 @@ test("the split music worker relays changes, renews live playback and expires st
     const initialLease = await collection.findOne({ _id: "bot" });
     await advance(3_000);
     assert.equal(titles.at(-1), "Real track");
+    assert.ok(published.includes("MongoDB published music activity · Real track"));
+    assert.ok(received.includes("MongoDB received music activity · Real track"));
     await advance(2_000);
     assert.ok((await collection.findOne({ _id: "bot" })).expiresAt > initialLease.expiresAt);
+    assert.equal(published.filter(message => message.includes("published music activity")).length, 1);
 
     publisher.setMusic("guild");
     await advance(0);

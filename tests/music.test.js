@@ -704,6 +704,10 @@ test("music controls update one public panel without routine replies and preserv
     progress();
     await starting;
     assert.deepEqual([...playbackPresence.values()], ["First song"]);
+    send({ op: "event", type: "WebSocketClosedEvent", guildId, code: 4015, reason: "Voice server crashed", byRemote: true });
+    await waitFor(() => playbackPresence.size === 0);
+    progress();
+    await waitFor(() => playbackPresence.get(music.playerFor(guildId)) === "First song");
     assert.equal(play.deleted, true);
     assert.equal(play.output, undefined);
     assert.deepEqual(voiceUpdates, [{ token: "test-voice-token", endpoint: "discord.voice.test:443", sessionId: "voice-session", channelId: voiceId }]);
