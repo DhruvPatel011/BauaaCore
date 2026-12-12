@@ -401,7 +401,7 @@ Point your external uptime monitor at `/ready` to get a failure status when Disc
 
 During startup or a Discord outage, `/ready` includes a Gateway phase and the most recent Discord discovery HTTP status or permanent close code when available. The database result is checked independently. Keep the existing database name in `MONGODB_URI` when deploying an update so the bot continues using its saved data.
 
-The Gateway has 60 seconds to become ready at startup. After a disconnect, discord.js attempts to resume the session. If it cannot restore all shards within 45 seconds, BauaaCore closes its connections and exits so Render can restart the process. Render logs report the Gateway discovery HTTP status and permanent Gateway close codes. Set `BAUAA_VERBOSE=1` for WebSocket diagnostics.
+After successful discovery, the Gateway has 60 seconds to become ready. If Discord returns HTTP 429 during discovery, BauaaCore waits for Discord’s cooldown and saves the retry time in MongoDB so a restart cannot retry early. `/ready` reports the cooldown while Discord is unavailable. After a disconnect, discord.js attempts to resume the session. If it cannot restore all shards within 45 seconds, BauaaCore closes its connections and exits so Render can restart the process. Render logs report the Gateway discovery HTTP status and permanent Gateway close codes. Set `BAUAA_VERBOSE=1` for WebSocket diagnostics.
 
 Enable **Server Members Intent** and **Message Content Intent** under **Bot → Privileged Gateway Intents** for the Discord application used by Render. Discord reports close code `4014` if the application lacks permission for a requested intent.
 

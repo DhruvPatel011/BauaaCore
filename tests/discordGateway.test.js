@@ -12,7 +12,7 @@ const { interactionDispatcher } = require("../src/utils/interactions");
 const { createHealthHandler } = require("../src/utils/health");
 const { connectDatabase, closeDatabase } = require("../src/config/database");
 
-function gatewayMonitor(t, login) {
+function gatewayMonitor(t, login, options) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const client = new EventEmitter();
     const shard = { status: Status.Ready };
@@ -25,10 +25,32 @@ function gatewayMonitor(t, login) {
         log() {},
         startupTimeout: 10_000,
         recoveryTimeout: 5_000,
+        ...options,
     });
     t.after(gateway.stop);
     return { client, shard, gateway, failures };
 }
+
+test("a discovery cooldown leaves HTTP available without starting a second login or firing the startup watchdog", async t => {
+    const discoveryReady = Promise.withResolvers();
+    const { client, gateway, failures } = gatewayMonitor(t, () => new Promise(() => {}), {
+        prepareDiscovery: (_token, { onCooldown }) => {
+            onCooldown(Date.now() + 90_000);
+            return discoveryReady.promise;
+        },
+    });
+    gateway.start("example-token");
+    gateway.start("example-token");
+    t.mock.timers.tick(60_000);
+    assert.equal(gateway.diagnostics().phase, "rate_limited");
+    assert.equal(client.login.mock.callCount(), 0);
+    assert.equal(failures.length, 0);
+    discoveryReady.resolve();
+    await Promise.resolve();
+    assert.equal(client.login.mock.callCount(), 1);
+    t.mock.timers.tick(10_000);
+    assert.equal(failures.length, 1);
+});
 
 test("a stalled Gateway login has a deadline and is attempted only once", async t => {
     let rejectLogin;
