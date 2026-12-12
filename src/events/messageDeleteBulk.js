@@ -5,7 +5,7 @@ const {
 } = require("discord.js");
 
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 const { isMessageIgnored } = require("../utils/ignoreManager");
 const { claimLogEvent } = require("../utils/logEvents");
 
@@ -40,7 +40,7 @@ module.exports = {
                 return;
             }
 
-            const logChannel = await getLogChannel(guild, "messages");
+            const logChannel = await hasLogDestination(guild, "messages");
 
             if (!logChannel) {
                 console.warn("deleted-msg-logs channel not found");

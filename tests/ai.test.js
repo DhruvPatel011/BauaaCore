@@ -42,6 +42,7 @@ const { findSecret, findInjection, redactPrivateData } = src("ai/contentFilters"
 const client = src("ai/geminiClient");
 const messageCreate = src("events/messageCreate");
 const aiReset = src("commands/aiReset");
+const aiListChannels = src("commands/aiListChannels");
 
 const G1 = "111111111111111111";
 const G2 = "222222222222222222";
@@ -55,6 +56,27 @@ test.beforeEach(() => {
     limiter.resetForTests();
     conversations.clearGuildConversations(G1);
     conversations.clearGuildConversations(G2);
+});
+
+test("AI channel listings paginate without fetching every configured channel", async () => {
+    const ids = Array.from({ length: 130 }, (_, index) => String(800000000000000000n + BigInt(index)));
+    await fake.collection("guild_ai_config").insertOne({ guildId: G1, channels: ids });
+    const channel = { toString: () => "<#cached-channel>" };
+    const interaction = {
+        guildId: G1,
+        guild: { channels: { cache: new Map([[ids[50], channel]]), fetch: assert.fail } },
+        memberPermissions: { has: () => true },
+        options: { getInteger: () => 2 },
+        async deferReply(options) { assert.equal(options.ephemeral, true); },
+        async editReply(result) { return result; },
+    };
+    const result = await aiListChannels.execute(interaction);
+    const embed = result.embeds[0].toJSON();
+    assert.equal(embed.description.split("\n").length, 50);
+    assert.match(embed.description, /^51\. <#cached-channel>/);
+    assert.match(embed.footer.text, /Page 2 of 3/);
+    interaction.options.getInteger = () => 4;
+    assert.equal(await aiListChannels.execute(interaction), "Choose a page from 1 to 3.");
 });
 
 // ======================================================

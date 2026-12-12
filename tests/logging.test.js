@@ -17,6 +17,7 @@ const { shouldSkipIgnoredEvent } = require("../src/utils/ignoreManager");
 const { createHealthHandler } = require("../src/utils/health");
 const messageDelete = require("../src/events/messageDelete");
 const bulkDelete = require("../src/events/messageDeleteBulk");
+const messageUpdate = require("../src/events/messageUpdate");
 const voiceStateUpdate = require("../src/events/voiceStateUpdate");
 const ignore = require("../src/commands/ignore");
 const logsStatus = require("../src/commands/logsStatus");
@@ -358,8 +359,10 @@ test("readiness requires Discord and MongoDB, while liveness reports the HTTP pr
     }
 
     assert.equal((await call("/health")).code, 200);
-    assert.equal((await call("/ready")).code, 503);
-    assert.equal(pingCount, 0);
+    const startingDiscord = await call("/ready");
+    assert.equal(startingDiscord.code, 503);
+    assert.equal(startingDiscord.body.database, "connected");
+    assert.equal(pingCount, 1);
     discordReady = true;
     const [first, second] = await Promise.all([call("/ready"), call("/ready/")]);
     assert.equal(first.code, 200);
@@ -370,7 +373,7 @@ test("readiness requires Discord and MongoDB, while liveness reports the HTTP pr
     const offline = await call("/ready");
     assert.equal(offline.code, 503);
     assert.equal(offline.body.discord, "disconnected");
-    assert.equal(offline.body.database, "unchecked");
+    assert.equal(offline.body.database, "connected");
     assert.equal((await call("/health")).body.discord, "disconnected");
     shard.status = Status.Ready;
     assert.equal((await call("/ready")).code, 200);
@@ -410,4 +413,32 @@ test("readiness rechecks the shard after the database ping", async () => {
     assert.equal(response.status, "not_ready");
     assert.equal(response.discord, "disconnected");
     assert.equal(response.database, "connected");
+});
+
+test("edits reach all-logs without a dedicated destination and repeated deliveries are ignored", async () => {
+    const { guild, addChannel } = createGuild();
+    const category = addChannel("All Log & Info", { type: ChannelType.GuildCategory });
+    const general = addChannel("all-logs", { parentId: category.id });
+    const channel = addChannel("chat", { isPrivate: false });
+    const editing = {
+        id: newId(), guild, channel, content: "after", editedTimestamp: Date.now(),
+    };
+    const previous = { ...editing, author: { id: newId(), tag: "Member" }, content: "before" };
+    await Promise.all([messageUpdate.execute(previous, editing), messageUpdate.execute(previous, editing)]);
+    assert.equal(general.sent.length, 1);
+    assert.equal(general.sent[0].embeds[0].data.title, "✏️ Message Edited");
+    assert.deepEqual(general.sent[0].allowedMentions, { parse: [] });
+});
+
+test("a failed detailed log still allows the summary to reach all-logs", async () => {
+    const { guild, addChannel } = createGuild();
+    const category = addChannel("All Log & Info", { type: ChannelType.GuildCategory });
+    const detailed = addChannel("edited-msg-logs", { parentId: category.id });
+    const general = addChannel("all-logs", { parentId: category.id });
+    detailed.send = async () => { throw new Error("Discord transport rejected this send"); };
+    const message = {
+        id: newId(), guild, channel: general, author: { id: newId(), tag: "Member" }, content: "new content",
+    };
+    await messageUpdate.execute({ ...message, content: "old content" }, message);
+    assert.equal(general.sent.length, 1);
 });

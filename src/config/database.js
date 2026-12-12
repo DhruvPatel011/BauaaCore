@@ -1,49 +1,67 @@
 const { MongoClient } = require("mongodb");
 
-let client;
-let database;
+const CONNECT_TIMEOUT_MS = 15_000;
+const STARTUP_OPERATION = { timeoutMS: 10_000 };
+let connection;
+let closing;
 
 async function connectDatabase() {
-    const uri = process.env.MONGODB_URI;
+    if (closing) await closing;
+    if (connection) return connection.ready;
+    const uri = process.env.MONGODB_URI?.trim();
+    if (!uri) throw new Error("MONGODB_URI is missing!");
 
-    if (!uri) {
-        throw new Error("MONGODB_URI is missing!");
-    }
-
-    client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 15000,
-        connectTimeoutMS: 15000,
+    const client = new MongoClient(uri, {
+        serverSelectionTimeoutMS: CONNECT_TIMEOUT_MS,
+        connectTimeoutMS: CONNECT_TIMEOUT_MS,
     });
+    const current = { client };
+    connection = current;
+    current.ready = initialize(current);
+    return current.ready;
+}
 
-    await client.connect();
-
-    // Use the database name in the URI path (for example /bauaacore).
-    database = client.db();
-    await database.command({ ping: 1 });
-
-    // One ID can be ignored only once per guild.
-    await database.collection("ignored_entities").createIndex(
-        { guildId: 1, id: 1 },
-        { unique: true }
-    );
-    await database.collection("logged_events").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-
-    return database;
+async function initialize(current) {
+    const { client } = current;
+    try {
+        await client.connect();
+        if (connection !== current) throw new Error("MongoDB startup was canceled.");
+        const database = client.db();
+        await database.command({ ping: 1 }, STARTUP_OPERATION);
+        await Promise.all([
+            database.collection("ignored_entities").createIndex({ guildId: 1, id: 1 }, {
+                ...STARTUP_OPERATION, unique: true,
+            }),
+            database.collection("logged_events").createIndex({ expiresAt: 1 }, {
+                ...STARTUP_OPERATION, expireAfterSeconds: 0,
+            }),
+        ]);
+        if (connection !== current) throw new Error("MongoDB startup was canceled.");
+        current.database = database;
+        return database;
+    } catch (error) {
+        try {
+            if (connection === current) await closeDatabase();
+            else await client.close();
+        } catch (closeError) {
+            console.error("Failed to close MongoDB after startup failure", closeError);
+        }
+        throw error;
+    }
 }
 
 function getDatabase() {
-    if (!database) {
-        throw new Error("MongoDB is not connected!");
-    }
-    return database;
+    if (!connection?.database) throw new Error("MongoDB is not connected!");
+    return connection.database;
 }
 
 async function closeDatabase() {
-    if (client) {
-        await client.close();
-        client = null;
-        database = null;
-    }
+    if (closing) return closing;
+    if (!connection) return;
+    const { client } = connection;
+    connection = undefined;
+    closing = client.close().finally(() => { closing = undefined; });
+    return closing;
 }
 
 module.exports = { connectDatabase, getDatabase, closeDatabase };

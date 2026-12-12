@@ -1,25 +1,28 @@
 const { EmbedBuilder } = require("discord.js");
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
+const { claimLogEvent } = require("../utils/logEvents");
 
 module.exports = {
     name: "messageUpdate",
 
     async execute(oldMessage, newMessage) {
-        // Ignore bot messages
-        if (newMessage.author?.bot) return;
+        const author = newMessage.author || oldMessage.author;
+        if (!author || author.bot) return;
 
         // Ignore DMs
         if (!newMessage.guild) return;
 
         // Ignore messages where content did not actually change
-        if (oldMessage.content === newMessage.content) return;
+        if (typeof newMessage.content !== "string" || oldMessage.content === newMessage.content) return;
 
-        const logChannel = await getLogChannel(newMessage.guild, "editedMessages");
+        const logChannel = await hasLogDestination(newMessage.guild, "editedMessages");
 
         if (!logChannel) {
             return;
         }
+        if (newMessage.editedTimestamp &&
+            !(await claimLogEvent(newMessage.guild.id, "messageUpdate", newMessage.id, newMessage.editedTimestamp))) return;
 
         const before =
             oldMessage.content?.trim() || "*No content*";
@@ -43,7 +46,7 @@ module.exports = {
             .setTitle("✏️ Message Edited")
             .setDescription(
                 `👤 **User**\n` +
-                `${newMessage.author} \`${newMessage.author.tag}\`\n\n` +
+                `${author} \`${author.tag}\`\n\n` +
 
                 `📍 **Channel**\n` +
                 `${newMessage.channel}\n\n` +
@@ -72,11 +75,11 @@ module.exports = {
             guild: newMessage.guild,
             title: "✏️ Message Edited",
             description:
-                `👤 **User**\n${newMessage.author}\n\n` +
+                `👤 **User**\n${author}\n\n` +
                 `📍 **Channel**\n${newMessage.channel}`,
             color: 0xF1C40F,
 
-            ignoredUserId: newMessage.author?.id,
+            ignoredUserId: author.id,
             ignoredWebhookId: newMessage.webhookId,
         });
 

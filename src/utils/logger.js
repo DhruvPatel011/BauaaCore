@@ -121,10 +121,19 @@ async function getLogChannel(guild, key) {
     return destination.issue ? null : destination.channel;
 }
 
+async function hasLogDestination(guild, key) {
+    return Boolean(await getLogChannel(guild, key) || await getLogChannel(guild, "all"));
+}
+
 async function sendConfiguredLog(guild, key, payload) {
     const channel = await getLogChannel(guild, key);
     if (!channel) return false;
-    await channel.send(payload);
+    try {
+        await channel.send({ ...payload, allowedMentions: { parse: [] } });
+    } catch (error) {
+        console.error(`Could not deliver the ${key} log`, error);
+        return false;
+    }
     guild.client?.activityPresence?.monitored();
     return true;
 }
@@ -200,4 +209,4 @@ function setupLogging(guild) {
     return setups.get(guild.id);
 }
 
-module.exports = { setupLogging, getLogChannel, getLoggingStatus, sendConfiguredLog };
+module.exports = { setupLogging, getLogChannel, getLoggingStatus, hasLogDestination, sendConfiguredLog };

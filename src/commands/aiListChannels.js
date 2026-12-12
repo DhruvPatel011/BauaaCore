@@ -10,6 +10,8 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("ai-list-channels")
         .setDescription("Show all configured AI channels.")
+        .addIntegerOption(option => option
+            .setName("page").setDescription("Page of channels to show.").setMinValue(1))
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
     async execute(interaction) {
@@ -38,17 +40,15 @@ module.exports = {
                 );
             }
 
-            const channelNames = await Promise.all(
-                config.channels.map(async (channelId, index) => {
-                    try {
-                        const channel = await interaction.guild.channels.fetch(channelId);
-
-                        return `${index + 1}. ${channel ? channel.toString() : `Deleted/Unavailable (${channelId})`}`;
-                    } catch {
-                        return `${index + 1}. Deleted/Unavailable (${channelId})`;
-                    }
-                })
-            );
+            const pageSize = 50;
+            const pageCount = Math.ceil(config.channels.length / pageSize);
+            const page = interaction.options.getInteger("page") ?? 1;
+            if (page > pageCount) return interaction.editReply(`Choose a page from 1 to ${pageCount}.`);
+            const offset = (page - 1) * pageSize;
+            const channelNames = config.channels.slice(offset, offset + pageSize).map((channelId, index) => {
+                const channel = interaction.guild.channels.cache.get(channelId);
+                return `${offset + index + 1}. ${channel ? channel.toString() : `Deleted/Unavailable (${channelId})`}`;
+            });
 
             const embed = new EmbedBuilder()
                 .setColor(0x5865F2)
@@ -60,7 +60,7 @@ module.exports = {
                     inline: true,
                 })
                 .setFooter({
-                    text: "BauaaCore AI Management",
+                    text: pageCount > 1 ? `BauaaCore AI Management · Page ${page} of ${pageCount}` : "BauaaCore AI Management",
                 })
                 .setTimestamp();
 

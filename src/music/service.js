@@ -907,7 +907,13 @@ function createMusic(client, { env = process.env, data = library(), enabled = tr
     client.on("guildDelete", guild => {
         panels.delete(guild.id);
         const player = playerFor(guild.id);
-        if (player) clearPlaybackPresence(player);
+        if (!player) return;
+        clearPlaybackPresence(player);
+        clearTimeout(player.getData("idle"));
+        activeVoice.delete(guild.id);
+        void serial(controls, guild.id, async () => {
+            if (playerFor(guild.id) === player) await player.destroy("BauaaCore left the guild");
+        }).catch(error => warn("release player after leaving guild", error));
     });
     client.on("voiceStateUpdate", (oldState, newState) => {
         if (oldState.channelId === newState.channelId) return;

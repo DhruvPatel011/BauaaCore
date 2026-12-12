@@ -22,9 +22,23 @@ async function pingDatabase() {
     }
 }
 
-function createHealthHandler(client, instanceRole, { audioStatus, waitForInitialAudio = false, isDraining = () => false } = {}) {
+function createHealthHandler(client, instanceRole, {
+    audioStatus, waitForInitialAudio = false, isDraining = () => false, discordDiagnostics,
+} = {}) {
     let check;
     let audioLastConnected;
+    function databaseStatus() {
+        if (!check || check.expires <= Date.now()) {
+            const pending = { expires: Infinity };
+            pending.result = pingDatabase().then(status => {
+                pending.expires = Date.now() + (status === "connected" ? DATABASE_CHECK_TTL_MS : DATABASE_TIMEOUT_MS);
+                return status;
+            });
+            check = pending;
+        }
+        return check.result;
+    }
+
     function currentAudio() {
         const audio = audioStatus?.();
         if (audio === "connected") audioLastConnected = Date.now();
@@ -53,15 +67,8 @@ function createHealthHandler(client, instanceRole, { audioStatus, waitForInitial
         }
 
         if (path === "/ready") {
-            let discordConnected = isGatewayReady(client);
-            let database = "unchecked";
-            if (discordConnected) {
-                if (!check || check.expires <= Date.now()) {
-                    check = { result: pingDatabase(), expires: Date.now() + DATABASE_CHECK_TTL_MS };
-                }
-                database = await check.result;
-                discordConnected = isGatewayReady(client);
-            }
+            const database = await databaseStatus();
+            const discordConnected = isGatewayReady(client);
             const audio = currentAudio();
             const audioReady = !waitForInitialAudio ||
                 (audioLastConnected !== undefined && Date.now() - audioLastConnected < AUDIO_RESTART_GRACE_MS);
@@ -71,6 +78,7 @@ function createHealthHandler(client, instanceRole, { audioStatus, waitForInitial
                 status: ready ? "ready" : "not_ready",
                 instanceRole,
                 discord: discordConnected ? "connected" : "disconnected",
+                gateway: discordConnected ? undefined : discordDiagnostics?.(),
                 database,
                 audio,
                 timestamp: new Date().toISOString(),

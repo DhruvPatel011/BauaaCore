@@ -313,6 +313,7 @@ const health = createHealthHandler(client, instanceRole, {
     audioStatus: music.audioStatus,
     waitForInitialAudio: handlesMusic && process.env.BAUAA_EMBEDDED_LAVALINK === "1",
     isDraining: () => isShuttingDown,
+    discordDiagnostics: () => gateway.diagnostics(),
 });
 const server = http.createServer((req, res) => {
     if (!music.handleHttp(req, res)) health(req, res);
@@ -350,6 +351,7 @@ client.on("debug", message => {
 
 client.rest.on(RESTEvents.Response, ({ path }, { status }) => {
     if (path !== "/gateway/bot" || isShuttingDown) return;
+    gateway.recordDiscovery(status);
     log(status >= 400 ? "WARNING" : "INFO", "Discord Gateway", `Gateway discovery returned HTTP ${status}`);
 });
 
@@ -548,6 +550,12 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 // ========================================
 
 async function startBot() {
+    const databaseDeadline = setTimeout(() => {
+        if (isShuttingDown) return;
+        terminal.stage("mongodb", "failed", "MongoDB startup timed out after 40s.");
+        void shutdown("MongoDB startup timed out", 1);
+    }, 40_000);
+    databaseDeadline.unref();
     try {
         terminal.stage("mongodb", "working", "Connecting and checking indexes");
         const database = await connectDatabase();
@@ -559,6 +567,8 @@ async function startBot() {
         if (!terminal.stage("mongodb", "failed", message)) log("ERROR", "Startup", message);
         await shutdown("Startup failed", 1);
         return;
+    } finally {
+        clearTimeout(databaseDeadline);
     }
     terminal.stage("discord", "working", "Connecting to the gateway");
     gateway.start(discordToken);

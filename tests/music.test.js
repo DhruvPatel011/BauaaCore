@@ -14,6 +14,7 @@ const { createMediaCache } = require("../src/music/media");
 const { audioStage, loadTracks } = require("../src/music/audioDeadline");
 const { checkedQuery, parseSpotifyEmbed, matchTrack, matchSoundCloudTrack, directProviderTrack, searchTracks } = require("../src/music/sources");
 const { ytDlpErrorDetail } = require("../src/music/shared");
+const { createAccounts } = require("../src/music/accounts");
 
 const guildId = "111111111111111111";
 const voiceId = "222222222222222222";
@@ -21,6 +22,38 @@ const textId = "333333333333333333";
 const botId = "444444444444444444";
 const userId = "555555555555555555";
 const spotifyId = "37i9dQZF1DXcBWIGoYBM5M";
+
+test("Spotify logout cancels a callback already exchanging its authorization code", async t => {
+    let saved = {};
+    const exchange = Promise.withResolvers();
+    const complete = Promise.withResolvers();
+    const fetchToken = t.mock.method(global, "fetch", () => exchange.promise);
+    const accounts = createAccounts({
+        guard: async () => ({ userId }),
+        data: { async change(_id, _initial, update) { saved = update(saved); } },
+    }, {
+        MUSIC_ACCOUNT_SECRET: "test secret",
+        SPOTIFY_CLIENT_ID: "test-client",
+        SPOTIFY_CLIENT_SECRET: "test-client-secret",
+        SPOTIFY_REDIRECT_URI: "https://example.test/music/spotify/callback",
+    });
+    const link = await accounts.spotify({}, { sub: "login" });
+    const state = new URL(/\((https:\/\/[^)]+)\)/.exec(link)[1]).searchParams.get("state");
+    const req = { method: "GET", url: `/music/spotify/callback?state=${state}&code=fixture` };
+    assert.equal(accounts.handleHttp(req, {
+        writeHead: status => assert.equal(status, 502),
+        end: complete.resolve,
+    }), true);
+    assert.equal(accounts.handleHttp(req, {
+        writeHead: status => assert.equal(status, 400),
+        end() {},
+    }), true);
+    assert.equal(fetchToken.mock.callCount(), 1);
+    await accounts.spotify({}, { sub: "logout" });
+    exchange.resolve({ ok: true, json: async () => ({ refresh_token: "fixture-refresh-token" }) });
+    await complete.promise;
+    assert.deepEqual(saved, {});
+});
 
 test("all music commands serialize within Discord’s registration limits", () => {
     const commands = definitions.map(slashData).map(builder => builder.toJSON());

@@ -4,7 +4,7 @@ const {
 } = require("discord.js");
 
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 
 function getChannelType(channel) {
     switch (channel.type) {
@@ -92,7 +92,7 @@ module.exports = {
 
         if (changes.length === 0) return;
 
-        const logChannel = await getLogChannel(newChannel.guild, "channels");
+        const logChannel = await hasLogDestination(newChannel.guild, "channels");
 
         if (!logChannel) {
             return;
