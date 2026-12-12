@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { ChannelType, Collection, OverwriteType, PermissionFlagsBits, PermissionsBitField } = require("discord.js");
+const { ChannelType, Collection, OverwriteType, PermissionFlagsBits, PermissionsBitField, Status } = require("discord.js");
 const { createFakeDb } = require("./fakeDb");
 
 const db = createFakeDb();
@@ -344,7 +344,8 @@ test("readiness requires Discord and MongoDB, while liveness reports the HTTP pr
         assert.equal(options.timeoutMS, 1000);
         pingCount += 1;
     };
-    const client = { isReady: () => discordReady };
+    const shard = { status: Status.Ready };
+    const client = { isReady: () => discordReady, ws: { shards: new Collection([[0, shard]]) } };
     const handler = createHealthHandler(client);
 
     async function call(path, serve = handler) {
@@ -364,6 +365,15 @@ test("readiness requires Discord and MongoDB, while liveness reports the HTTP pr
     assert.equal(first.code, 200);
     assert.equal(second.body.database, "connected");
     assert.equal(pingCount, 1);
+
+    shard.status = Status.Connecting;
+    const offline = await call("/ready");
+    assert.equal(offline.code, 503);
+    assert.equal(offline.body.discord, "disconnected");
+    assert.equal(offline.body.database, "unchecked");
+    assert.equal((await call("/health")).body.discord, "disconnected");
+    shard.status = Status.Ready;
+    assert.equal((await call("/ready")).code, 200);
 
     let audio = "starting";
     const embedded = createHealthHandler(client, "all", { audioStatus: () => audio, waitForInitialAudio: true });
@@ -387,4 +397,17 @@ test("readiness requires Discord and MongoDB, while liveness reports the HTTP pr
     const unavailable = await call("/ready", createHealthHandler(client));
     assert.equal(unavailable.code, 503);
     assert.equal(unavailable.body.database, "unavailable");
+});
+
+test("readiness rechecks the shard after the database ping", async () => {
+    const shard = { status: Status.Ready };
+    const client = { isReady: () => true, ws: { shards: new Collection([[0, shard]]) } };
+    db.command = async () => { shard.status = Status.Disconnected; };
+    const response = await createHealthHandler(client)({ url: "/ready", headers: {} }, {
+        writeHead: status => assert.equal(status, 503),
+        end: JSON.parse,
+    });
+    assert.equal(response.status, "not_ready");
+    assert.equal(response.discord, "disconnected");
+    assert.equal(response.database, "connected");
 });

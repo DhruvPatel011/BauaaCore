@@ -399,6 +399,10 @@ Render’s Logs page shows status, service and details columns for startup, runt
 
 Point your external uptime monitor at `/ready` to get a failure status when Discord is disconnected or MongoDB is unavailable. `/health` reports HTTP process liveness.
 
+The Gateway has 60 seconds to become ready at startup. After a disconnect, discord.js attempts to resume the session. If it cannot restore all shards within 45 seconds, BauaaCore closes its connections and exits so Render can restart the process. Render logs report the Gateway discovery HTTP status and permanent Gateway close codes. Set `BAUAA_VERBOSE=1` for WebSocket diagnostics.
+
+Enable **Server Members Intent** and **Message Content Intent** under **Bot → Privileged Gateway Intents** for the Discord application used by Render. Discord reports close code `4014` if the application lacks permission for a requested intent.
+
 ### Discord presence
 
 BauaaCore shows one activity at a time. Confirmed music playback takes priority, followed by active AI requests, active game rounds, and recent server logs. When several tracks or games are active, the most recently started or resumed one is shown. Pausing or ending playback clears that track from presence. A successful server log makes monitoring eligible for 15 seconds. The idle activity is **Watching /help**.
