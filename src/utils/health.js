@@ -1,4 +1,5 @@
 const { getDatabase } = require("../config/database");
+const { isGatewayReady } = require("./discordGateway");
 
 const DATABASE_TIMEOUT_MS = 1_000;
 const DATABASE_CHECK_TTL_MS = 5_000;
@@ -44,7 +45,7 @@ function createHealthHandler(client, instanceRole, { audioStatus, waitForInitial
                 service: "BauaaCore",
                 status: "running",
                 instanceRole,
-                discord: client.isReady() ? "connected" : "disconnected",
+                discord: isGatewayReady(client) ? "connected" : "disconnected",
                 audio,
                 uptime: Math.floor(process.uptime()),
                 timestamp: new Date().toISOString(),
@@ -52,14 +53,14 @@ function createHealthHandler(client, instanceRole, { audioStatus, waitForInitial
         }
 
         if (path === "/ready") {
-            let discordConnected = client.isReady();
+            let discordConnected = isGatewayReady(client);
             let database = "unchecked";
             if (discordConnected) {
                 if (!check || check.expires <= Date.now()) {
                     check = { result: pingDatabase(), expires: Date.now() + DATABASE_CHECK_TTL_MS };
                 }
                 database = await check.result;
-                discordConnected = client.isReady();
+                discordConnected = isGatewayReady(client);
             }
             const audio = currentAudio();
             const audioReady = !waitForInitialAudio ||

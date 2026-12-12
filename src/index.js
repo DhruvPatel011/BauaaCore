@@ -8,6 +8,7 @@ const { getInstanceRole, handlesCommand } = require("./utils/instanceRole");
 const { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailable } = require("./utils/interactions");
 const { createPresence, initialPresence } = require("./utils/presence");
 const { createMusicPresenceRelay } = require("./utils/musicPresenceRelay");
+const { monitorGateway } = require("./utils/discordGateway");
 
 const {
     Client,
@@ -15,6 +16,7 @@ const {
     Collection,
     MessageFlags,
     Partials,
+    RESTEvents,
     RESTJSONErrorCodes,
 } = require("discord.js");
 
@@ -34,6 +36,7 @@ try {
 bridgeConsole();
 terminal.begin(instanceRole);
 
+const discordToken = process.env.DISCORD_TOKEN;
 const missingSettings = ["DISCORD_TOKEN", "MONGODB_URI"].filter(name => !process.env[name]?.trim());
 if (missingSettings.length) {
     terminal.abort();
@@ -308,7 +311,7 @@ registerEvent(
 
 const health = createHealthHandler(client, instanceRole, {
     audioStatus: music.audioStatus,
-    waitForInitialAudio: process.env.BAUAA_EMBEDDED_LAVALINK === "1",
+    waitForInitialAudio: handlesMusic && process.env.BAUAA_EMBEDDED_LAVALINK === "1",
     isDraining: () => isShuttingDown,
 });
 const server = http.createServer((req, res) => {
@@ -331,12 +334,23 @@ server.on("error", (error) => {
 // 📡 DISCORD CONNECTION MONITOR
 // ========================================
 
-client.on("shardDisconnect", (event, shardId) => {
-    log("WARNING", "Discord Gateway", `Shard ${shardId} disconnected (${event.code})`, event.reason || "Unknown reason");
+const gateway = monitorGateway(client, {
+    log: (level, message) => log(level, "Discord Gateway", message),
+    onFailure(message, error) {
+        if (isShuttingDown) return;
+        const detail = [message, error?.message, error?.code, error?.status].filter(Boolean).join(" ");
+        if (!terminal.stage("discord", "failed", safeText(detail))) log("ERROR", "Discord Gateway", message, error);
+        void shutdown("Discord Gateway failed", 1);
+    },
 });
 
-client.on("shardReconnecting", (shardId) => {
-    if (!isShuttingDown) log("INFO", "Discord Gateway", `Shard ${shardId} reconnecting`);
+client.on("debug", message => {
+    if (message.startsWith("[WS =>")) log("DEBUG", "Discord Gateway", message);
+});
+
+client.rest.on(RESTEvents.Response, ({ path }, { status }) => {
+    if (path !== "/gateway/bot" || isShuttingDown) return;
+    log(status >= 400 ? "WARNING" : "INFO", "Discord Gateway", `Gateway discovery returned HTTP ${status}`);
 });
 
 client.on("shardResume", (shardId, replayedEvents) => {
@@ -496,6 +510,7 @@ module.exports.setLocalLavalinkCleanup = cleanup => { closeLocalLavalink = clean
 async function shutdown(reason, exitCode = 0) {
     if (isShuttingDown) return;
     isShuttingDown = true;
+    gateway.stop();
     client.activityPresence.close();
     clearTimeout(audioTimer);
     terminal.beginShutdown(renderLogs ? `${reason} · closing connections` : `Closing services (${reason})`);
@@ -533,22 +548,20 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 // ========================================
 
 async function startBot() {
-    let stage = "mongodb";
     try {
-        terminal.stage(stage, "working", "Connecting and checking indexes");
+        terminal.stage("mongodb", "working", "Connecting and checking indexes");
         const database = await connectDatabase();
         if (isShuttingDown) return;
-        terminal.stage(stage, "ready", renderLogs ? `Connected to ${safeText(database.databaseName)}` : "Connection and indexes verified");
-
-        stage = "discord";
-        terminal.stage(stage, "working", "Connecting to the gateway");
-        await client.login(process.env.DISCORD_TOKEN);
+        terminal.stage("mongodb", "ready", renderLogs ? `Connected to ${safeText(database.databaseName)}` : "Connection and indexes verified");
     } catch (error) {
         if (isShuttingDown) return;
         const message = `Startup failed. ${safeText(error.message ?? error)}`;
-        if (!terminal.stage(stage, "failed", message)) log("ERROR", "Startup", message);
+        if (!terminal.stage("mongodb", "failed", message)) log("ERROR", "Startup", message);
         await shutdown("Startup failed", 1);
+        return;
     }
+    terminal.stage("discord", "working", "Connecting to the gateway");
+    gateway.start(discordToken);
 }
 
 terminal.stage("http", "working", "Opening the HTTP listener");
