@@ -9,6 +9,7 @@ const { interactionDispatcher, limitInteractionCallbacks, replyIfMusicUnavailabl
 const { createPresence, initialPresence } = require("./utils/presence");
 const { createMusicPresenceRelay } = require("./utils/musicPresenceRelay");
 const { monitorGateway } = require("./utils/discordGateway");
+const { gatewayRoute, prepareGatewayDiscovery } = require("./utils/gatewayDiscovery");
 
 const {
     Client,
@@ -117,6 +118,9 @@ const client = new Client({
         Partials.Message,
     ],
     presence: handlesGeneral ? initialPresence() : {},
+    rest: {
+        rejectOnRateLimit: ({ route }) => route === gatewayRoute,
+    },
 });
 limitInteractionCallbacks(client.rest);
 
@@ -335,8 +339,26 @@ server.on("error", (error) => {
 // 📡 DISCORD CONNECTION MONITOR
 // ========================================
 
+const gatewayLog = (level, message, error) => log(level, "Discord Gateway", message, error);
+const cooldownKey = process.env.RENDER_SERVICE_ID || instanceRole;
+const cooldownCollection = () => getDatabase().collection("bot_gateway_cooldown");
+const prepareDiscovery = prepareGatewayDiscovery(client.rest, {
+    log: gatewayLog,
+    async loadCooldown() {
+        const record = await cooldownCollection().findOne({ _id: cooldownKey }, { timeoutMS: 1_000 });
+        return record?.retryAt ?? 0;
+    },
+    async saveCooldown(retryAt) {
+        await cooldownCollection().updateOne(
+            { _id: cooldownKey },
+            { $max: { retryAt } },
+            { upsert: true, timeoutMS: 1_000 },
+        );
+    },
+});
 const gateway = monitorGateway(client, {
-    log: (level, message) => log(level, "Discord Gateway", message),
+    prepareDiscovery,
+    log: gatewayLog,
     onFailure(message, error) {
         if (isShuttingDown) return;
         const detail = [message, error?.message, error?.code, error?.status].filter(Boolean).join(" ");
@@ -350,7 +372,7 @@ client.on("debug", message => {
 });
 
 client.rest.on(RESTEvents.Response, ({ path }, { status }) => {
-    if (path !== "/gateway/bot" || isShuttingDown) return;
+    if (path !== gatewayRoute || isShuttingDown) return;
     gateway.recordDiscovery(status);
     log(status >= 400 ? "WARNING" : "INFO", "Discord Gateway", `Gateway discovery returned HTTP ${status}`);
 });

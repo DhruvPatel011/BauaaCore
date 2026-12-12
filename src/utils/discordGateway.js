@@ -17,17 +17,20 @@ function gatewayPhase(client) {
 }
 
 function monitorGateway(client, {
-    onFailure, log, startupTimeout = 60_000, recoveryTimeout = 45_000,
+    onFailure, log, prepareDiscovery, startupTimeout = 60_000, recoveryTimeout = 45_000,
 }) {
+    const startup = new AbortController();
     let started = false;
     let stopped = false;
     let wasReady = false;
     let deadline;
     let discoveryHttpStatus;
     let closeCode;
+    let retryAt;
 
     function stop() {
         stopped = true;
+        startup.abort();
         clearTimeout(deadline);
         client.off(Events.ClientReady, checkReady);
         client.off(Events.ShardReady, checkReady);
@@ -74,6 +77,22 @@ function monitorGateway(client, {
         fail(`Discord Gateway shard ${shardId} disconnected permanently (close code ${code}).${hint}`);
     }
 
+    async function connect(token) {
+        try {
+            if (prepareDiscovery) await prepareDiscovery(token, {
+                signal: startup.signal,
+                onCooldown: time => { retryAt = time; },
+            });
+            if (stopped) return;
+            arm(startupTimeout, "Discord Gateway startup timed out");
+            // discord.js owns reconnect and resume on the original client.
+            await client.login(token);
+        } catch (error) {
+            const hint = error?.code === "TokenInvalid" || error?.status === 401 ? " Check DISCORD_TOKEN for this deployment." : "";
+            fail(`Discord Gateway login failed.${hint}`, error);
+        }
+    }
+
     return {
         start(token) {
             if (started || stopped) return;
@@ -83,20 +102,16 @@ function monitorGateway(client, {
             client.on(Events.ShardResume, checkReady);
             client.on(Events.ShardReconnecting, reconnecting);
             client.on(Events.ShardDisconnect, disconnected);
-            arm(startupTimeout, "Discord Gateway startup timed out");
-            // discord.js owns reconnect and resume. A timed-out login can still be pending,
-            // and a failed login destroys the client. Let the process supervisor replace it.
-            void client.login(token.trim()).catch(error => {
-                const hint = error?.code === "TokenInvalid" ? " Check DISCORD_TOKEN for this deployment." : "";
-                fail(`Discord Gateway login failed.${hint}`, error);
-            });
+            void connect(token.trim());
         },
         recordDiscovery(status) {
             discoveryHttpStatus = status;
         },
         diagnostics() {
             if (!started) return { phase: "waiting_for_database" };
-            return { phase: gatewayPhase(client), discoveryHttpStatus, closeCode };
+            const status = { phase: gatewayPhase(client), discoveryHttpStatus, closeCode };
+            if (retryAt > Date.now()) return { ...status, phase: "rate_limited", retryAt: new Date(retryAt).toISOString() };
+            return status;
         },
         stop,
     };
