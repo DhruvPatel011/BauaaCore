@@ -1,5 +1,5 @@
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 
 const {
     EmbedBuilder,
@@ -18,7 +18,7 @@ module.exports = {
     async execute(role) {
         if (!role.guild) return;
 
-        const logChannel = await getLogChannel(role.guild, "roles");
+        const logChannel = await hasLogDestination(role.guild, "roles");
 
         if (!logChannel) {
             return;

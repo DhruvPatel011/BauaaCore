@@ -1,7 +1,7 @@
 
 const { EmbedBuilder } = require("discord.js");
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 const { isMessageIgnored } = require("../utils/ignoreManager");
 const { claimLogEvent } = require("../utils/logEvents");
 
@@ -20,7 +20,7 @@ module.exports = {
                 return;
             }
 
-            const logChannel = await getLogChannel(message.guild, "messages");
+            const logChannel = await hasLogDestination(message.guild, "messages");
 
             if (!logChannel) return;
             if (!(await claimLogEvent(message.guild.id, "messageDelete", message.id))) return;

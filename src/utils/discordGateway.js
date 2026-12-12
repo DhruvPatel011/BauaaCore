@@ -6,6 +6,16 @@ function isGatewayReady(client) {
         [...shards.values()].every(shard => shard.status === Status.Ready);
 }
 
+function gatewayPhase(client) {
+    if (isGatewayReady(client)) return "ready";
+    if (!client.ws.gateway) return "discovery";
+    const shards = [...client.ws.shards.values()];
+    if (shards.some(shard => shard.status === Status.Identifying)) return "identifying";
+    if (shards.some(shard => shard.status === Status.WaitingForGuilds)) return "waiting_for_guilds";
+    if (shards.some(shard => shard.status === Status.Resuming)) return "resuming";
+    return "connecting";
+}
+
 function monitorGateway(client, {
     onFailure, log, startupTimeout = 60_000, recoveryTimeout = 45_000,
 }) {
@@ -13,6 +23,8 @@ function monitorGateway(client, {
     let stopped = false;
     let wasReady = false;
     let deadline;
+    let discoveryHttpStatus;
+    let closeCode;
 
     function stop() {
         stopped = true;
@@ -55,6 +67,7 @@ function monitorGateway(client, {
     }
 
     function disconnected({ code }, shardId) {
+        closeCode = code;
         const hint = code === 4014
             ? " Enable Server Members Intent and Message Content Intent for this bot in the Discord Developer Portal."
             : code === 4004 ? " Check DISCORD_TOKEN for this deployment." : "";
@@ -77,6 +90,13 @@ function monitorGateway(client, {
                 const hint = error?.code === "TokenInvalid" ? " Check DISCORD_TOKEN for this deployment." : "";
                 fail(`Discord Gateway login failed.${hint}`, error);
             });
+        },
+        recordDiscovery(status) {
+            discoveryHttpStatus = status;
+        },
+        diagnostics() {
+            if (!started) return { phase: "waiting_for_database" };
+            return { phase: gatewayPhase(client), discoveryHttpStatus, closeCode };
         },
         stop,
     };

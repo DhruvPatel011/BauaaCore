@@ -1,5 +1,5 @@
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 
 const {
     EmbedBuilder,
@@ -16,11 +16,11 @@ module.exports = {
         // LOG CHANNELS
         // ==================================================
 
-        const botLogChannel = await getLogChannel(guild, "bots");
+        const botLogChannel = await hasLogDestination(guild, "bots");
 
-        const moderationLogChannel = await getLogChannel(guild, "moderation");
+        const moderationLogChannel = await hasLogDestination(guild, "moderation");
 
-        const memberLogChannel = await getLogChannel(guild, "members");
+        const memberLogChannel = await hasLogDestination(guild, "members");
 
         // ==================================================
         // BOT REMOVED

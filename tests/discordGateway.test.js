@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { EventEmitter, once } = require("node:events");
+const http = require("node:http");
 const { test } = require("node:test");
 const {
     ApplicationCommandType, Client, Events, GatewayIntentBits, GatewayOpcodes, InteractionType, Status,
@@ -8,6 +9,8 @@ const { WebSocketServer } = require("ws");
 const { createHelpCommand } = require("../src/commands/help");
 const { isGatewayReady, monitorGateway } = require("../src/utils/discordGateway");
 const { interactionDispatcher } = require("../src/utils/interactions");
+const { createHealthHandler } = require("../src/utils/health");
+const { connectDatabase, closeDatabase } = require("../src/config/database");
 
 function gatewayMonitor(t, login) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -35,6 +38,8 @@ test("a stalled Gateway login has a deadline and is attempted only once", async 
     gateway.start("another-token");
     assert.deepEqual(client.login.mock.calls.map(call => call.arguments), [["example-token"]]);
     assert.equal(failures.length, 0);
+    gateway.recordDiscovery(429);
+    assert.deepEqual(gateway.diagnostics(), { phase: "discovery", discoveryHttpStatus: 429, closeCode: undefined });
     t.mock.timers.tick(1_000);
     assert.equal(failures.length, 1);
     assert.match(failures[0][0], /startup timed out after 10s \(Discord REST gateway discovery\)/);
@@ -96,6 +101,7 @@ test("permanent intent failures report the close code immediately", t => {
     t.mock.timers.tick(10_000);
     assert.equal(failures.length, 1);
     assert.match(failures[0][0], /4014.*Server Members Intent and Message Content Intent/);
+    assert.equal(gateway.diagnostics().closeCode, 4014);
     assert.equal(client.login.mock.callCount(), 1);
 });
 
@@ -110,6 +116,30 @@ test("discord.js resumes the same Gateway session and handles /help after recove
         await new Promise(resolve => server.close(resolve));
     });
     await once(server, "listening");
+    let readiness;
+    if (process.env.TEST_MONGODB_URI) {
+        const previousUri = process.env.MONGODB_URI;
+        process.env.MONGODB_URI = process.env.TEST_MONGODB_URI;
+        t.after(async () => {
+            await closeDatabase();
+            if (previousUri === undefined) delete process.env.MONGODB_URI;
+            else process.env.MONGODB_URI = previousUri;
+        });
+        const database = await connectDatabase();
+        assert.equal((await database.command({ ping: 1 })).ok, 1);
+        const server = http.createServer(createHealthHandler(client, "general", {
+            discordDiagnostics: monitor.diagnostics,
+        }));
+        server.listen(0, "127.0.0.1");
+        t.after(() => new Promise(resolve => server.close(resolve)));
+        await once(server, "listening");
+        readiness = async expected => {
+            const result = await fetch(`http://127.0.0.1:${server.address().port}/ready`);
+            assert.equal(result.status, expected);
+            assert.equal((await result.json()).database, "connected");
+        };
+        await readiness(503);
+    }
     const url = `ws://127.0.0.1:${server.address().port}`;
     const botId = "100000000000000001";
     const operations = [];
@@ -154,6 +184,7 @@ test("discord.js resumes the same Gateway session and handles /help after recove
     monitor.start("fixture-token");
     await ready;
     assert.equal(isGatewayReady(client), true);
+    await readiness?.(200);
 
     const reconnecting = once(client, Events.ShardReconnecting);
     const resumed = once(client, Events.ShardResume);
@@ -161,8 +192,10 @@ test("discord.js resumes the same Gateway session and handles /help after recove
     await reconnecting;
     assert.equal(client.isReady(), true);
     assert.equal(isGatewayReady(client), false);
+    await readiness?.(503);
     await resumed;
     assert.equal(isGatewayReady(client), true);
+    await readiness?.(200);
     assert.deepEqual(operations, [GatewayOpcodes.Identify, GatewayOpcodes.Resume]);
     assert.equal(server.clients.size, 1);
 

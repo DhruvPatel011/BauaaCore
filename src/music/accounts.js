@@ -109,20 +109,27 @@ function createAccounts(music, env = process.env) {
         };
         const state = url.searchParams.get("state");
         const login = pending.get(state);
-        if (req.method !== "GET" || !spotifyReady || login?.provider !== "spotify" || login.expires <= Date.now()) {
+        if (req.method !== "GET" || !spotifyReady || login?.provider !== "spotify" || login.expires <= Date.now() || login.exchanging) {
             finish(400, "This Spotify login link is invalid or expired. Run /spotify login again in Discord.");
             return true;
         }
-        pending.delete(state);
         const code = url.searchParams.get("code");
         if (!code) {
+            pending.delete(state);
             finish(400, "Spotify authorization was not completed.");
             return true;
         }
+        login.exchanging = true;
         void spotifyToken({ grant_type: "authorization_code", code, redirect_uri: env.SPOTIFY_REDIRECT_URI })
-            .then(tokens => data.change(`spotify:${login.userId}`, {}, () => ({ refresh: encrypt(tokens.refresh_token) })))
+            .then(tokens => data.change(`spotify:${login.userId}`, {}, () => {
+                if (pending.get(state) !== login) throw new Error("Spotify authorization was canceled.");
+                return { refresh: encrypt(tokens.refresh_token) };
+            }))
             .then(() => finish(200, "Spotify connected to BauaaCore. Return to Discord and run /spotify playlists."))
-            .catch(() => finish(502, "Spotify login failed. Run /spotify login again in Discord."));
+            .catch(() => finish(502, "Spotify login failed. Run /spotify login again in Discord."))
+            .finally(() => {
+                if (pending.get(state) === login) pending.delete(state);
+            });
         return true;
     }
 
@@ -153,15 +160,23 @@ function createAccounts(music, env = process.env) {
             return `Last.fm scrobbling is ${result.enabled ? "on" : "off"}.`;
         }
         if (pendingLogin?.[1].expires > Date.now()) {
+            const [token, login] = pendingLogin;
+            if (login.exchanging) return "Last.fm authorization is already being checked.";
+            login.exchanging = true;
             try {
-                const token = pendingLogin[0];
                 const { session } = await lastfmApi("auth.getSession", { token });
-                await data.change(id, {}, () => ({ session: encrypt(session.key), enabled: false }));
+                await data.change(id, {}, () => {
+                    if (pending.get(token) !== login) throw new Error("Last.fm authorization was canceled.");
+                    return { session: encrypt(session.key), enabled: false };
+                });
                 pending.delete(token);
                 return `Connected Last.fm account **${musicText(session.name)}**. Use \`/lastfm scrobble\` to enable scrobbling.`;
             } catch {
-                const link = `https://www.last.fm/api/auth/?${new URLSearchParams({ api_key: env.LASTFM_API_KEY, token: pendingLogin[0] })}`;
+                if (pending.get(token) !== login) return "Last.fm authorization was canceled.";
+                const link = `https://www.last.fm/api/auth/?${new URLSearchParams({ api_key: env.LASTFM_API_KEY, token })}`;
                 return `Finish [Last.fm authorization](${link}), then run \`/lastfm login\` again.`;
+            } finally {
+                login.exchanging = false;
             }
         }
         const { token } = await lastfmApi("auth.getToken").catch(() => { throw new MusicError("Last.fm authorization is unavailable."); });

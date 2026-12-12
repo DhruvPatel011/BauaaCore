@@ -1,7 +1,7 @@
 
 const { EmbedBuilder, AuditLogEvent } = require("discord.js");
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 const { channels } = require("../config/logs");
 const { isIgnored } = require("../utils/ignoreManager");
 
@@ -16,7 +16,7 @@ module.exports = {
     return;
 }
 
-        const logChannel = await getLogChannel(guild, "moderation");
+        const logChannel = await hasLogDestination(guild, "moderation");
 
         if (!logChannel) {
             console.error(

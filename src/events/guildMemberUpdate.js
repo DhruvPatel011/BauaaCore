@@ -1,5 +1,5 @@
 const { sendAllLog } = require("../utils/allLogger");
-const { getLogChannel, sendConfiguredLog } = require("../utils/logger");
+const { hasLogDestination, sendConfiguredLog } = require("../utils/logger");
 
 const {
     EmbedBuilder,
@@ -141,10 +141,10 @@ module.exports = {
         // ==================================================
 
         const roleLogChannel =
-            await getLogChannel(newMember.guild, "roles");
+            await hasLogDestination(newMember.guild, "roles");
 
         const moderationLogChannel =
-            await getLogChannel(newMember.guild, "moderation");
+            await hasLogDestination(newMember.guild, "moderation");
 
         // ==================================================
         // TIMEOUT DETECTION
