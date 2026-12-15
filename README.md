@@ -231,7 +231,7 @@ Solo games are visible to the player who started them. A round expires after two
 
 ### Music
 
-Join a voice channel and run `/play query:<song name or URL>`. Once BauaaCore is playing, join its voice channel to add tracks or operate the controller. With track announcements enabled, BauaaCore edits the shared card for routine actions like pause and skip. Queue results, lyrics, and command errors appear privately. `/nowplaying` links to the shared controller when you can access it or shows a private card when needed.
+Join a voice channel and run `/play query:<song name or URL>`. Once BauaaCore is playing, join its voice channel to add tracks or operate the controller. With track announcements enabled, BauaaCore edits the shared card for routine actions like pause and skip. Queue results, lyrics, and command errors appear privately. `/nowplaying` links to the shared controller when you can access it or shows a private card when needed..
 
 | Commands | What they do |
 |---|---|
